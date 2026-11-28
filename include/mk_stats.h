@@ -111,9 +111,9 @@ static inline void mk_welford_merge(mk_welford *a, const mk_welford *b)
 static inline double mk_welford_var(const mk_welford *w)
 {
 #if defined(MK_MUTATE) && MK_MUTATE == 63
-    return w->n > 0 ? w->m2 / w->n : NAN; /* planted fault: divisor n */
+    return w->n > 0 ? w->m2 / w->n : (double)NAN; /* planted fault: divisor n */
 #else
-    return w->n > 1 ? w->m2 / (w->n - 1) : NAN;
+    return w->n > 1 ? w->m2 / (w->n - 1) : (double)NAN;
 #endif
 }
 static inline double mk_welford_sd(const mk_welford *w) { return sqrt(mk_welford_var(w)); }

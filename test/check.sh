@@ -15,15 +15,16 @@ OPENMP=-fopenmp CFLAGS0=$CFLAGS
 [ -n "${RIBBON_RNG_H:-}" ] && CFLAGS="$CFLAGS -DMK_RIBBON_RNG_H=\"$RIBBON_RNG_H\"" # one word, its quotes kept
 [ "${OMP:-0}" = 1 ] && CFLAGS="$CFLAGS $OPENMP"
 export OMP_WAIT_POLICY=passive # threads sleep at a barrier: spinning ones crawl on a loaded machine
+# each header alone with -Wdouble-promotion too: a float met where a double is meant warns in a caller's build
 for h in include/mk_*.h; do
-	if printf '#include "%s"\nint main(void) { return 0; }\n' "$h" | $CC $CFLAGS -x c - -o "$B/alone" -lm 2> "$B/alone.err"; then
+	if printf '#include "%s"\nint main(void) { return 0; }\n' "$h" | $CC $CFLAGS -Wdouble-promotion -x c - -o "$B/alone" -lm 2> "$B/alone.err"; then
 		printf '%-20s %-28s PASS\n' "$(basename "$h")" "compiles alone"
 	else
 		printf '%-20s %-28s WRONG\n' "$(basename "$h")" "compiles alone"; cat "$B/alone.err"; wrong=$((wrong + 1))
 	fi
 done
 for h in include/mk_*.h; do # C11 as well: programs built as C11 include the headers
-	if printf '#include "%s"\nint main(void) { return 0; }\n' "$h" | $CC $CFLAGS -std=c11 -x c - -o "$B/alone" -lm 2> "$B/alone.err"; then
+	if printf '#include "%s"\nint main(void) { return 0; }\n' "$h" | $CC $CFLAGS -Wdouble-promotion -std=c11 -x c - -o "$B/alone" -lm 2> "$B/alone.err"; then
 		printf '%-20s %-28s PASS\n' "$(basename "$h")" "compiles alone, -std=c11"
 	else
 		printf '%-20s %-28s WRONG\n' "$(basename "$h")" "compiles alone, -std=c11"; cat "$B/alone.err"; wrong=$((wrong + 1))
@@ -31,7 +32,7 @@ for h in include/mk_*.h; do # C11 as well: programs built as C11 include the hea
 done
 if [ "${OMP:-0}" != 1 ]; then # the pragmas as well: each header alone with -fopenmp
 	for h in include/mk_*.h; do
-		if printf '#include "%s"\nint main(void) { return 0; }\n' "$h" | $CC $CFLAGS $OPENMP -x c - -o "$B/alone" -lm 2> "$B/alone.err"; then
+		if printf '#include "%s"\nint main(void) { return 0; }\n' "$h" | $CC $CFLAGS -Wdouble-promotion $OPENMP -x c - -o "$B/alone" -lm 2> "$B/alone.err"; then
 			printf '%-20s %-28s PASS\n' "$(basename "$h")" "compiles alone, -fopenmp"
 		else
 			printf '%-20s %-28s WRONG\n' "$(basename "$h")" "compiles alone, -fopenmp"; cat "$B/alone.err"; wrong=$((wrong + 1))
@@ -40,17 +41,39 @@ if [ "${OMP:-0}" != 1 ]; then # the pragmas as well: each header alone with -fop
 fi
 CRASHES="" # planted faults caught by a crash rather than a FAIL row, as fault:signal (none)
 . test/judge.sh
-for spec in "vec 1 2" "minmax 380 381 382" "vcache 390 391 392 393" "rate 400 401 402 403 404 405 406 407 408" "fft 11 12 238 239 300 301 302 303 304 305 306 307 309" "hhd 240 241 242 243 244 245 310 311 312 313 314" "linalg 21 22 23 24 25 26 27" "rng 31 32 33 34" "opt 41 42 43 44 45" "ode 51 52 53 54 55" "stats 61 62 63 64 65" "interp 71 72" "vpflow 131 132" "snet 121 122 123 124 125" "sdf 141 142 143 144 145 207 208" "sparse 101 102 103 104 105 106" "quad 111 112 113 114" "spec 81 82 83 84" "geom 91 92 93 94 95 206 214" "sepvol 151 152 153 154 155 156 157 158 159 191 192 193 194 195 212 213 215 216 217 218 219 220 221 340 341 342 343 344 345 346 347 348" "dec 161 162 163 164 165 201 320 321" "ovl 171 172 173 371" "graft 181 182 202 203 204 205 209 210 360 361 362 363 364 365 366 367 368 369 373" "refit 409 410 411 412 413 414 415 416 417 418 420 421 422 424 425 426" "cut 427 428 429 430 431 432 433 434 435 436 437 438 439 440 441 442 443 444 445" "par 211" "regr 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237"; do
+for spec in "vec 1 2" "minmax 380 381 382" "vcache 390 391 392 393" "rate 400 401 402 403 404 405 406 407 408" "fft 11 12 238 239 300 301 302 303 304 305 306 307 309" "fftv 700 701 702 703 704 705 706 707 708 709 710 711 712 713 714 715 716 718" "hhd 240 241 242 243 244 245 310 311 312 313 314" "linalg 21 22 23 24 25 26 27" "rng 31 32 33 34" "opt 41 42 43 44 45 446 447 448" "ode 51 52 53 54 55 449 450 451 452 453" "stats 61 62 63 64 65" "interp 71 72" "vpflow 131 132" "snet 121 122 123 124 125" "sdf 141 142 143 144 145 207 208" "sparse 101 102 103 104 105 106" "quad 111 112 113 114" "spec 81 82 83 84" "geom 91 92 93 94 95 206 214" "sepvol 151 152 153 154 155 156 157 158 159 191 192 193 194 195 212 213 215 216 217 218 219 220 221 340 341 342 343 344 345 346 347 348" "dec 161 162 163 164 165 201 320 321 454" "ovl 171 172 173 371" "graft 181 182 202 203 204 205 209 210 360 361 362 363 364 365 366 367 368 369 373" "refit 409 410 411 412 413 414 415 416 417 418 420 421 422 424 425 426 752" "cut 427 428 429 430 431 432 433 434 435 436 437 438 439 440 441 442 443 444 445" "par 211" "regr 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236 237" "edt 455 456 457 458 459 460 461 462 463 464 469 620 621" "red 465 466" "f32 467 468" "dct 470 471 472 473 474 475 476 477 478 479 622" "poisson 480 481 482 483 484 485 486 487 488 489 623" "jac 490 491 492 493 494 495 496 497 498 624 625 626" "krylov 500 501 502 503 504 505 506 507 508 509 518 519 522 523 525 526 527 528 681" "amg 510 511 512 513 514 515 516 517 524 529 680 751" "reg 530 531 532 533 534 535 536 537 538 539 540 541 542 543 544 545 546 547 548 549 740" "root 550 551 552 553 554 555 556 557" "dist 558 559 560 561 562 563 564 565 566 567 568 569 748 749" "corr 570 571 572 573 574 575 576 577 578 579 580 745" "rvar 581 582 583 584 585 586 587 588 589" "symeig 640 641 642 643 644 645 646 647 741 742" "svd 650 651 652 653 654 655 656 657 743 744" "band 660 661 662 663 664" "bopt 590 591 592 593 594 595 596 597 598 599 600 601 602 603 604 605 606 607 608 609 610 611 612 613 614 746 747 750" "path 800 801 802 803 804 805 806 807 808 809 810 811 812 813 814 815 816 817 818 819"; do
 	set -- $spec
 	t=$1; shift
 	run "$t" 0
 	for m in "$@"; do run "$t" "$m"; done
 done
+# mk_fftv's other forms: t_fftv (four values a vector above) built with two and one a vector, as plain C, and for this
+# machine's own vectors (-march=native); each passes and prints the BITS lines (a hash of each length's result) of the
+# run above
+fftvbits() { # name, flags, and "differ" for a planted fault the comparison must catch
+	exe="$B/t_fftv_$1"; fresh "$exe"
+	if ! $CC $CFLAGS $2 test/t_fftv.c -o "$exe" -lm 2> "$exe.err"; then bad_ "t_fftv $1" "same bits as 4 a vector" "build"; cat "$exe.err"; return; fi
+	runexe "$exe"
+	if [ "$ended" != ok ] || [ "$fails" -ne 0 ]; then bad_ "t_fftv $1" "same bits as 4 a vector" "$ended, $fails rows fail"; return; fi
+	grep '^BITS' "$exe.out" > "$B/fftvbits.$1"; grep '^BITS' "$B/t_fftv_0.out" > "$B/fftvbits.4"
+	nb=$(wc -l < "$B/fftvbits.4")
+	if [ "$nb" -ne 25 ]; then bad_ "t_fftv $1" "same bits as 4 a vector" "$nb lines, the test prints 25"
+	elif cmp -s "$B/fftvbits.4" "$B/fftvbits.$1"; then
+		if [ "${3:-}" = differ ]; then bad_ "t_fftv $1" "planted fault, bits differ" "not caught: the same bits"
+		else say_ "t_fftv $1" "same bits as 4 a vector" "PASS ($passes rows, $nb lengths)"; fi
+	elif [ "${3:-}" = differ ]; then say_ "t_fftv $1" "planted fault, bits differ" "PASS (caught: $(diff "$B/fftvbits.4" "$B/fftvbits.$1" | grep -c '^>') of $nb lengths differ)"
+	else bad_ "t_fftv $1" "same bits as 4 a vector" "they differ"; diff "$B/fftvbits.4" "$B/fftvbits.$1"; fi
+}
+fftvbits k2 -DMK_FFTV_K=2
+fftvbits k1 -DMK_FFTV_K=1
+fftvbits plain -DMK_FFTV_PLAIN
+fftvbits native "-march=native -DT_FFTV_NATIVE"
+fftvbits plain717 "-DMK_FFTV_PLAIN -DMK_MUTATE=717" differ # plain C's sums in another order: within the bounds, other bits
 # the threads: t_par built with -fopenmp; its BITS lines (a hash of every threaded routine's result) equal to those of a
 # build without OpenMP; then the planted faults that make an order follow the thread count, each to be caught
 runo 0
-bits 17
-for m in 96 97 98 107 108 146 147 148 310; do runo $m; done
+bits 26
+for m in 96 97 98 107 108 146 147 148 310 464 520 521; do runo $m; done
 # t_refit built with -fopenmp: the same bytes at 1, 2 and 12 threads, and the planted fault that joins its tiles in an
 # order that follows the thread count, to be caught
 runr() { exe="$B/t_refit_omp_$1"; build_run refit "$1" "t_refit -fopenmp" "$OPENMP"; } # mutant (0 = none)

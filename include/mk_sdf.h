@@ -137,7 +137,7 @@ static inline void mk_sdf_band_tile_(const double *V, const int *T, const int *l
                     const double p[3] = {mk_sdf_p_(L, 0, i), mk_sdf_p_(L, 1, j), mk_sdf_p_(L, 2, k)};
                     const double d = mk_sdf_tri_(V, T, f, p);
                     const size_t id = mk_sdf_id_(L, i, j, k);
-                    if (d < phi[id]) phi[id] = (float)d, near[id] = f;
+                    if (d < (double)phi[id]) phi[id] = (float)d, near[id] = f;
                 }
     }
 }
@@ -156,7 +156,7 @@ static inline void mk_sdf_sweep_row_(const double *V, const int *T, const mk_sdf
             const int f = near[nb[q]];
             if (f < 0 || f == near[id]) continue;
             const double d = mk_sdf_tri_(V, T, f, p);
-            if (d < phi[id]) phi[id] = (float)d, near[id] = f;
+            if (d < (double)phi[id]) phi[id] = (float)d, near[id] = f;
         }
     }
 }
@@ -179,7 +179,7 @@ static inline void mk_sdf_exact_blk_(const mk_bvh *B, const mk_sdf_lat_ *L, floa
         double q[3];
         int tri;
         const double d2 = mk_bvh_nearest(B, p, b * b, &tri, q);
-        if (tri >= 0 && sqrt(d2) < phi[id]) phi[id] = (float)sqrt(d2);
+        if (tri >= 0 && sqrt(d2) < (double)phi[id]) phi[id] = (float)sqrt(d2);
     }
 }
 /* one row's sign from its crossings cr[0 .. m), sorted along the row: 0 signed by their parity, 1 by a nearby ray
@@ -492,12 +492,12 @@ static inline int mk_sdf_grid_(const double *V, const int *T, int nt, int flags,
        ray: a ray set off by 1/50 of its distance decides it, every point within that distance being on its side; the
        winding number if that ray too is odd. Each such node on its own. */
     long ncand = 0;
-    for (size_t id = 0; id < N; id++) ncand += fabsf(phi[id]) < 4e-4 * h && phi[id] != 0 && !(MK_SDF_MUT145_);
+    for (size_t id = 0; id < N; id++) ncand += (double)fabsf(phi[id]) < 4e-4 * h && phi[id] != 0 && !(MK_SDF_MUT145_);
     if (ncand) {
         size_t *cand = malloc(sizeof *cand * (size_t)ncand);
         if (!cand) { free(phi), memset(g, 0, sizeof *g); return -1; }
         for (size_t id = 0, c = 0; id < N; id++)
-            if (fabsf(phi[id]) < 4e-4 * h && phi[id] != 0) cand[c++] = id;
+            if ((double)fabsf(phi[id]) < 4e-4 * h && phi[id] != 0) cand[c++] = id;
         MK_OMP_(omp parallel if(ncand > 1))
         {
             mk_sdf_x_ *xs = NULL;
@@ -573,7 +573,7 @@ static inline double mk_sdf_sample(const mk_sdf *g, const double *p)
             c[a] = i0[a] + s < g->n[a] ? i0[a] + s : i0[a];
             w *= s ? t[a] : 1 - t[a];
         }
-        v += w * g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])];
+        v += w * (double)g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])];
     }
     return v;
 }

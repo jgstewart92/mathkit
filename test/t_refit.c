@@ -366,6 +366,21 @@ int main(int argc, char **argv)
         k++, n += mk_refit_check(&oa, NULL, &o, &p) == -1;
         k++, n += mk_refit_open_edges(NULL, 3) == -1;
         CHECK(n == k, "refusals: %d of %d (no face, an index out of range, NaN, a negative room, a bad sign, h NaN, no tries, no h at all, bad objects, no obstacle, no faces)", n, k);
+        mk_refit_obj zero;
+        memset(&zero, 0, sizeof zero);
+        const int rx = mk_refit_obj_init(&x, nanv, 3, T1, 1, 1);
+        CHECK(rx == -1 && !memcmp(&x, &zero, sizeof x), "an obstacle with a NaN coordinate: %d, the object left empty", rx);
+        /* a lattice too fine for the part: its node indices past 2^52 (past 2^53 nodes coincide) */
+        tm_mesh F = {0};
+        const double cf[3] = {1e18, 0, 0};
+        tm_sphere(&F, R, cf, 4);
+        bad = o, bad.h = 1e-20;
+        const int rf0 = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &bad, &m, &r), m0 = m.nt == 0 && m.V == NULL;
+        mk_gmesh_free(&m);
+        bad = o, bad.h = 0.5;
+        const int rf1 = mk_refit(F.V, F.nv, F.T, F.nt, NULL, 0, &bad, &m, &r), m1 = m.nt == 0 && m.V == NULL;
+        mk_gmesh_free(&m), tm_free(&F);
+        CHECK(rf0 == -1 && rf1 == -1 && m0 && m1, "a lattice past 2^52 h from 0: the ball at h 1e-20 %d, at x 1e18 with h 0.5 %d (-1 each, nothing built)", rf0, rf1);
     }
 #ifdef _OPENMP
     { /* the same bytes at 1, 2 and 12 threads */

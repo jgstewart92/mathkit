@@ -66,6 +66,11 @@ static void cos40(double t, const double *y, double *dy, void *ctx)
 static void sqrt1t(double t, const double *y, double *dy, void *ctx) { (void)y, (void)ctx; dy[0] = sqrt(1 - t); }
 static void msqrt(double t, const double *y, double *dy, void *ctx) { (void)t, (void)ctx; dy[0] = -sqrt(y[0]); }
 static void halfj(double t, const double *y, double *J, void *ctx) { (void)t, (void)y, (void)ctx; J[0] = -0.5; }
+/* a component that stays exactly 0 (atol 0: its bound is 0, its error 0), and one that decays */
+static void zero1(double t, const double *y, double *dy, void *ctx) { (void)t, (void)ctx; dy[0] = 0, dy[1] = -y[1]; }
+static void zero1j(double t, const double *y, double *J, void *ctx) { (void)t, (void)y, (void)ctx; J[0] = 0, J[1] = 0, J[2] = 0, J[3] = -1; }
+/* a component f does not read (NaN at the start: its bound is NaN, only its norm term is), and one that decays */
+static void blind(double t, const double *y, double *dy, void *ctx) { (void)t, (void)ctx; dy[0] = 1, dy[1] = -y[1]; }
 static int late_calls;
 static void late(double t, const double *y, double *dy, void *ctx) { (void)t, (void)ctx; dy[0] = late_calls++ ? NAN : -y[0] * y[0] * y[0]; }
 static void latej(double t, const double *y, double *J, void *ctx) { (void)t, (void)ctx; J[0] = -3 * y[0] * y[0]; }
@@ -253,6 +258,28 @@ int main(void)
         CHECK(rd == -1 && fabs(y[0] - 2.0 / 3) < 1e-6 && fabs(y[1] - 1) < 1e-6 && rs == -1 && z[0] >= 0 && z[0] < 1e-6 && rb == -1 && b[0] == 1 && b[1] == 1,
               "f NaN past a point, n 2 with the NaN in component 0: dopri on (sqrt(1 - t), 1) to 2 is %d at y (%.9f, %.9f); ode23s %d at y0 %.3g; bdf_step %d, y (%g, %g) as it was",
               rd, y[0], y[1], rs, z[0], rb, b[0], b[1]);
+    }
+    { /* atol 0, a component that stays exactly 0: its error 0 is within its bound 0 (0 <= 0), so every solver integrates */
+        double y[2] = {0, 1}, h = 0, w[MK_DOPRI_WORK(2)], z[2] = {0, 1}, hz = 0, b[2] = {0, 1}, bp[2] = {0, 1};
+        mk_dopri_ctl c = {.rtol = 1e-8, .atol = 0};
+        mk_stiff_ctl s = {.rtol = 1e-6, .atol = 0, .autonomous = 1};
+        mk_newton_ctl nc = {.rtol = 1e-8, .atol = 0};
+        const int rd = mk_dopri(zero1, NULL, 2, 0, y, 1, &h, w, &c), rs = mk_ode23s(zero1, zero1j, NULL, 2, 0, z, 1, &hz, &s);
+        const int rb = mk_bdf_step(zero1, zero1j, NULL, 2, 1, 0, b, bp, 0.01, 0, &nc);
+        CHECK(rd == 0 && y[0] == 0 && fabs(y[1] - exp(-1.0)) < 1e-7 && rs == 0 && z[0] == 0 && fabs(z[1] - exp(-1.0)) < 1e-4 && rb == 0 && b[0] == 0 && fabs(b[1] - 1 / 1.01) < 1e-9,
+              "atol 0 with a component exactly 0: dopri %d, y (%g, %.9f); ode23s %d, y (%g, %.6f); bdf_step %d, y (%g, %.9f); e^-1 %.9f, 1/1.01 %.9f",
+              rd, y[0], y[1], rs, z[0], z[1], rb, b[0], b[1], exp(-1.0), 1 / 1.01);
+    }
+    { /* a NaN in component 0 that f does not read, component 1 finite: only component 0's norm term is NaN, so the norm
+         must keep it past the finite term after it (fmax would drop it) and no step is taken. bdf_step has no such row:
+         its Newton change comes from mk_lu_solve, which spreads a NaN to every component */
+        double y[2] = {NAN, 1}, h = 0, w[MK_DOPRI_WORK(2)], z[2] = {NAN, 1}, hz = 0;
+        mk_dopri_ctl c = {.rtol = 1e-8, .atol = 1e-10};
+        mk_stiff_ctl s = {.rtol = 1e-6, .atol = 1e-9, .autonomous = 1};
+        const int rd = mk_dopri(blind, NULL, 2, 0, y, 1, &h, w, &c), rs = mk_ode23s(blind, zero1j, NULL, 2, 0, z, 1, &hz, &s);
+        CHECK(rd == -1 && y[1] == 1 && c.accepted == 0 && rs == -1 && z[1] == 1 && s.accepted == 0,
+              "a NaN in a component f does not read: dopri %d (%ld accepted), y1 %g as it was; ode23s %d (%ld accepted), y1 %g as it was",
+              rd, c.accepted, y[1], rs, s.accepted, z[1]);
     }
     { /* steps of a few ulps of t: after a rejection the shrunk step must not round back up to the one rejected and
          repeat to maxsteps. y' = -0.05 y from t 1e17 (ulp 16) over 992: dopri at rtol 1e-2 finishes; at rtol 1e-4 the

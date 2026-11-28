@@ -455,6 +455,14 @@ int main(int argc, char **argv)
         mk_dec_fans_(&c);
         const int ok = !c.oom && mk_dec_cheap_(&c, 0, 4), n = mk_dec_nbrs_(&c, 4, nb);
         CHECK(ok && n == 4, "an octahedron's edge passes the link test (%d), and its end's next neighbour list holds all %d of 4", ok, n);
+        /* the marks past 2^31 (int marks overflowed there) and at the wrap past 2^32 (every untouched vertex's mark 0
+           would read as current, so a neighbour list would come up empty) */
+        int n31 = -1, n32 = -1;
+        if (!c.oom) {
+            c.MARKS = 0x7ffffffeu, n31 = mk_dec_nbrs_(&c, 4, nb);
+            memset(c.MARK, 0, 6 * sizeof *c.MARK), c.MARKS = 0xfffffffeu, n32 = mk_dec_nbrs_(&c, 4, nb);
+        }
+        CHECK(n31 == 4 && n32 == 4, "the marks past 2^31 and past 2^32: the neighbour list still holds all 4 (%d, %d)", n31, n32);
         t_gd_free(c.VA), t_gd_free(c.VO), t_gd_free(c.NVT), t_gd_free(c.CVT), t_gd_free(c.MARK), t_gd_free(c.deadv), t_gd_free(c.bnd), t_gd_free(c.N0);
     }
     CHECK(t_guard_bad == 0, "every block the decimation allocated kept its guard bytes: %ld written over", t_guard_bad);

@@ -111,7 +111,7 @@ static inline int mk_refit_obj_init(mk_refit_obj *m, const double *V, int nv, co
     for (size_t v = 0; v < (size_t)nv; v++)
         for (int k = 0; k < 3; k++) {
             const double x = V[3 * v + k];
-            if (!isfinite(x)) return -1;
+            if (!isfinite(x)) { memset(m, 0, sizeof *m); return -1; }
             m->lo[k] = fmin(m->lo[k], x), m->hi[k] = fmax(m->hi[k], x);
         }
     if (mk_bvh_build(&m->B, V, T, nt)) { memset(m, 0, sizeof *m); return -1; }
@@ -337,11 +337,11 @@ static inline int mk_refit_check(const mk_refit_obj *a, const mk_refit_obj *b, c
 
 /* What a refit did. pieces_in: the source's pieces (faces joined through shared vertex indices), open_in of them with
    open edges; vol_in: the closed pieces' volume; pieces_out: the result's pieces, dropped: the volume of those dropped
-   under vmin; lost: source pieces with no part of the result within 3 (h + gap) of any of their vertices; obstacles:
-   those within reach of the source's box; contacts and least_gap (reach if nothing nearer): the result's against the
-   room, worst the obstacle of the last contact, or of the least gap (-1: none); h, gap, grow: as built; tries: builds
-   made; tiles and nodes: of the kept build; open_out, cross_out: the result's open edge uses and crossing pairs;
-   status: MK_REFIT_*. */
+   under vmin; lost: source pieces with no part of the result within 3 (h + gap) + grow of any of their vertices;
+   obstacles: those within reach of the source's box; contacts and least_gap (reach if nothing nearer): the result's
+   against the room, worst the obstacle of the last contact, or of the least gap (-1: none); h, gap, grow: as built;
+   tries: builds made; tiles and nodes: of the kept build; open_out, cross_out: the result's open edge uses and crossing
+   pairs; status: MK_REFIT_*. */
 typedef struct {
     int pieces_in, open_in, pieces_out, lost, obstacles, contacts, worst, tries, status;
     double vol_in, vol_out, dropped, least_gap, h, gap, grow;
@@ -551,7 +551,12 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
 #endif
     long L0[3], Lt[3];
     for (int k = 0; k < 3; k++) {
-        L0[k] = (long)floor((lo[k] - pad) / h), Lt[k] = ((long)ceil((hi[k] + pad) / h) - L0[k]) / TC + 1;
+        const double a = floor((lo[k] - pad) / h), b = ceil((hi[k] + pad) / h);
+        /* every node's index exact in a double (past 2^53 nodes coincide), so the casts below are defined too */
+#if !(defined(MK_MUTATE) && MK_MUTATE == 752) /* planted fault 752: a lattice past 2^52 not refused */
+        if (!(a >= -0x1p52 && b <= 0x1p52)) return -1;
+#endif
+        L0[k] = (long)a, Lt[k] = ((long)b - L0[k]) / TC + 1;
         if (Lt[k] < 1 || Lt[k] > (1L << 20)) return -1;
     }
     const long ntile = Lt[0] * Lt[1] * Lt[2];
@@ -806,7 +811,8 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
 /* Refits the source (V[3 nv], T[3 nt]) clear of room[0 .. nroom) under o (NULL: mk_refit_defaults in metres) into out
    (malloc'd, free with mk_gmesh_free; empty when nothing was built). Returns rep->status (MK_REFIT_OK, MK_REFIT_CONTACT,
    MK_REFIT_BAD, MK_REFIT_EMPTY), or -1 for bad arguments (no face, an index out of range, a coordinate not finite, an
-   option out of range) or no memory, with out empty. rep may be NULL. */
+   option out of range, a lattice too fine for the part: over 2^20 tiles or a node past 2^52 h from 0 along an axis) or
+   no memory, with out empty. rep may be NULL. */
 static inline int mk_refit(const double *V, int nv, const int *T, int nt, const mk_refit_obj *room, int nroom, const mk_refit_opts *o, mk_gmesh *out,
                            mk_refit_report *rep)
 {

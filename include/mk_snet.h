@@ -111,7 +111,7 @@ static inline int mk_snet_build_(const uint8_t *lab, const float *phi, float iso
 #if defined(MK_MUTATE) && MK_MUTATE == 124
                                 (void)fa, (void)fb; /* planted fault: midpoints for a field too */
 #else
-                                t = (iso - fa) / (fb - fa);
+                                t = ((double)iso - fa) / (fb - fa);
                                 t = t < 0.05 ? 0.05 : t > 0.95 ? 0.95 : t;
 #endif
                             }

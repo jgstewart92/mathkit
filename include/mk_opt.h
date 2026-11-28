@@ -59,10 +59,21 @@ static inline double mk_nm(mk_fn fn, void *ctx, int n, double *p, const double *
         double vk = fn(e, ctx);
         ne++;
         if (vk < (outside ? vr : v[hi])) { memcpy(s[hi], e, sizeof *e * (size_t)n), v[hi] = vk; continue; }
+#if defined(MK_MUTATE) && MK_MUTATE == 447
+        const int to = hi; /* planted fault 447: the shrink toward the worst */
+#else
+        const int to = lo;
+#endif
         for (int i = 0; i <= n; i++) /* shrink toward the best */
-            if (i != lo) {
-                for (int j = 0; j < n; j++) s[i][j] = s[lo][j] + 0.5 * (s[i][j] - s[lo][j]);
+            if (i != to) {
+#if defined(MK_MUTATE) && MK_MUTATE == 446
+                for (int j = 0; j < n; j++) s[i][j] = s[to][j] + 0.25 * (s[i][j] - s[to][j]); /* planted fault 446: by a quarter */
+#else
+                for (int j = 0; j < n; j++) s[i][j] = s[to][j] + 0.5 * (s[i][j] - s[to][j]);
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 448) /* planted fault 448: the shrunk points not evaluated again */
                 v[i] = fn(s[i], ctx), ne++;
+#endif
             }
     }
     int lo = 0;
@@ -359,7 +370,7 @@ static inline double mk_cmaes(mk_fn fn, void *ctx, int n, double *x, mk_cmaes_op
     if (n < 1 || n > MK_CMA_MAX || !o || o->lambda == 1) { if (o) o->status = -1, o->evals = 0; return NAN; }
     int lam = o->lambda > 0 ? o->lambda : 4 + (int)floor(3 * log(n)), mu = lam / 2;
     long maxev = o->maxevals > 0 ? o->maxevals : 1000L * n * n;
-    double ftarget = o->ftarget != 0 ? o->ftarget : -INFINITY, xtol = o->xtol > 0 ? o->xtol : 1e-12;
+    double ftarget = o->ftarget != 0 ? o->ftarget : -(double)INFINITY, xtol = o->xtol > 0 ? o->xtol : 1e-12;
     size_t nn = (size_t)n * n;
     double *mem = malloc(sizeof(double) * (4 * nn + (size_t)lam * (2 * n + 1) + 8 * (size_t)n + (size_t)mu + 1));
     int *idx = malloc(sizeof(int) * (size_t)lam);

@@ -56,7 +56,7 @@ static inline void mk_pchip_slopes(const double *x, const double *y, int n, doub
 /* cubic Hermite through (x, y) with slopes m; with n == 2 it is the straight line */
 static inline double mk_hermite_eval(const double *x, const double *y, const double *m, int n, double q)
 {
-    if (n < 2) return n == 1 ? y[0] : NAN;
+    if (n < 2) return n == 1 ? y[0] : (double)NAN;
     double t;
     int i = mk_locate(x, n, q, &t);
     if (n == 2) return mk_lerp(y[i], y[i + 1], t);
@@ -66,7 +66,7 @@ static inline double mk_hermite_eval(const double *x, const double *y, const dou
 /* PCHIP at q without a slope table: only the two slopes it needs */
 static inline double mk_pchip_eval(const double *x, const double *y, int n, double q)
 {
-    if (n < 2) return n == 1 ? y[0] : NAN;
+    if (n < 2) return n == 1 ? y[0] : (double)NAN;
     double t;
     int i = mk_locate(x, n, q, &t);
     if (n == 2) return mk_lerp(y[i], y[i + 1], t);
@@ -107,7 +107,7 @@ static inline int mk_spline_slopes(const double *x, const double *y, int n, doub
 }
 static inline double mk_linear_eval(const double *x, const double *y, int n, double q)
 {
-    if (n < 2) return n == 1 ? y[0] : NAN;
+    if (n < 2) return n == 1 ? y[0] : (double)NAN;
     double t;
     int i = mk_locate(x, n, q, &t);
     return mk_lerp(y[i], y[i + 1], t);

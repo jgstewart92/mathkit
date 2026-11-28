@@ -180,10 +180,10 @@ static inline void mk_rfft_packed_(const mk_fft *half, double complex *X)
         double complex e = (a + b) / 2, o = (a - b) / 2;
         double ang = -2 * MK_FFT_PI * k / n;
         double complex w = CMPLX(cos(ang), sin(ang));
-        double complex xk = e - I * w * o;
+        double complex xk = e - (double complex)I * w * o;
         double complex wm = -conj(w); /* e^(-2 pi i (m - k) / n) = -conj(e^(-2 pi i k / n)) */
         double complex e2 = conj(e), o2 = -conj(o);
-        X[m - k] = e2 - I * wm * o2;
+        X[m - k] = e2 - (double complex)I * wm * o2;
         X[k] = xk;
     }
 }

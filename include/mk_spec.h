@@ -72,7 +72,7 @@ static inline int mk_spec_init(mk_spec *s, int nfft, int window, double beta, do
 {
     s->w = NULL, s->s1 = s->s2 = 0, s->nfft = 0, s->fs = 1;
     s->half.rev = NULL, s->half.c = s->half.s = NULL, s->half.n = 0;
-    if (nfft < 4 || (nfft & (nfft - 1)) || window < MK_WIN_RECT || window > MK_WIN_KAISER || !(fs > 0 && fs < INFINITY) || mk_fft_plan(&s->half, nfft / 2)) return -1;
+    if (nfft < 4 || (nfft & (nfft - 1)) || window < MK_WIN_RECT || window > MK_WIN_KAISER || !(fs > 0 && fs < (double)INFINITY) || mk_fft_plan(&s->half, nfft / 2)) return -1;
     s->w = malloc(sizeof(double) * (size_t)nfft);
     if (!s->w) { mk_fft_free(&s->half); return -1; }
     s->nfft = nfft, s->fs = fs;

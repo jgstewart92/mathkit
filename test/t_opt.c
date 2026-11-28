@@ -117,8 +117,30 @@ static void pen_j(const double *x, double *J, void *ctx)
     for (int i = 0; i <= PN; i++)
         for (int j = 0; j < PN; j++) J[i * PN + j] = i < PN ? (i == j ? sqrt(1e-5) : 0) : 2 * x[j];
 }
+/* a bowl with a spike at (0.5, 0.25): from {(0,0), (1,0), (0,1)} the first reflection (-1, 1) and inside contraction
+   (0.5, 0.25) both fail, so the simplex shrinks toward its best point; every point asked for is kept */
+static double nm_at[16][2];
+static int nm_n;
+static double spiked(const double *p, void *ctx)
+{
+    (void)ctx;
+    if (nm_n < 16) nm_at[nm_n][0] = p[0], nm_at[nm_n][1] = p[1];
+    nm_n++;
+    return p[0] == 0.5 && p[1] == 0.25 ? 100 : p[0] * p[0] + p[1] * p[1];
+}
 int main(void)
 {
+    { /* Nelder-Mead's shrink, one iteration: the points asked for, exactly */
+        double q0[2] = {0, 0}, s0[2] = {1, 1};
+        long e0 = 0;
+        nm_n = 0;
+        const double f0 = mk_nm(spiked, NULL, 2, q0, s0, 1, 0, &e0);
+        static const double want[7][2] = {{0, 0}, {1, 0}, {0, 1}, {-1, 1}, {0.5, 0.25}, {0.5, 0}, {0, 0.5}};
+        int same = nm_n == 7 && e0 == 7 && f0 == 0 && q0[0] == 0 && q0[1] == 0;
+        for (int i = 0; same && i < 7; i++) same = nm_at[i][0] == want[i][0] && nm_at[i][1] == want[i][1];
+        CHECK(same, "Nelder-Mead's shrink: reflection (-1, 1) and contraction (0.5, 0.25) fail, the other two points halve toward the best to (0.5, 0) and (0, 0.5), each evaluated: %d points (7), 5th (%g, %g), 6th (%g, %g), 7th (%g, %g)",
+              nm_n, nm_at[4][0], nm_at[4][1], nm_at[5][0], nm_at[5][1], nm_at[6][0], nm_at[6][1]);
+    }
     double p[2] = {-1.2, 1}, st[2] = {0.5, 0.5};
     long ev = 0;
     double f = mk_nm(rosen, NULL, 2, p, st, 10000, 1e-20, &ev);

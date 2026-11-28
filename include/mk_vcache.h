@@ -4,12 +4,13 @@
    manage, used by the triangles just before it: a GPU that keeps its latest vertex shader results then runs the shader
    fewer times. It is Forsyth's method (2006) with integer scores. A simulated cache holds the MK_VCACHE_SIZE (32)
    vertices used most recently, newest first. A vertex scores for its place p in that cache, 0.75 in the three newest
-   places and (1 - (p - 3) / 29)^1.5 from place 3 to 31, 0 outside it, plus 2 / sqrt(n) for the n triangles still to come
-   that use it (n over MK_VCACHE_VALENCE, 32, counts as 32); a triangle scores the sum over its three corners. The first
-   triangle is the best of all; each next one is the best of the triangles still to come that use a vertex in the cache
-   or one the last triangle pushed out of it; when there is none, the lowest-numbered triangle still to come. Equal scores
-   go to the lowest-numbered triangle. The two terms are constant tables in 16.16 fixed point, rounded once from those
-   formulas, so no floating point enters the order and the same input gives the same bytes on every machine and compiler.
+   places and (1 - (p - 3) / 29)^1.5 from place 3 to 31, 0 outside it, plus 2 / sqrt(n) for the n corners still to come
+   that name it (a triangle naming it twice counts twice; n over MK_VCACHE_VALENCE, 32, counts as 32); a triangle scores
+   the sum over its three corners. The first triangle is the best of all; each next one is the best of the triangles
+   still to come that use a vertex in the cache or one the last triangle pushed out of it; when there is none, the
+   lowest-numbered triangle still to come. Equal scores go to the lowest-numbered triangle. The two terms are constant
+   tables in 16.16 fixed point, rounded once from those formulas, so no floating point enters the order and the same
+   input gives the same bytes on every machine and compiler.
 
    Each triangle keeps its three indices in their order, so its winding is unchanged, and the result is a permutation of
    the input's triangles. A triangle that repeats a vertex, and a triangle listed more than once, are kept like any other.
@@ -38,12 +39,12 @@
 static const int32_t mk_vcache_place_[MK_VCACHE_SIZE + 1] = {
     49152, 49152, 49152, 65536, 62176, 58875, 55634, 52456, 49340, 46289, 43303, 40384, 37534, 34755, 32047, 29414, 26857,
     24379, 21982, 19670, 17444, 15310, 13270, 11330, 9496, 7772, 6168, 4692, 3357, 2181, 1187, 420, 0};
-/* 65536 x 2 / sqrt(n) for n triangles still to come, rounded (n 0 never scores) */
+/* 65536 x 2 / sqrt(n) for n corners still to come, rounded (n 0 never scores) */
 static const int32_t mk_vcache_left_[MK_VCACHE_VALENCE + 1] = {
     0, 131072, 92682, 75674, 65536, 58617, 53510, 49541, 46341, 43691, 41449, 39520, 37837, 36353, 35030, 33843, 32768,
     31790, 30894, 30070, 29309, 28602, 27945, 27330, 26755, 26214, 25705, 25225, 24770, 24339, 23930, 23541, 23170};
 
-/* a vertex's score at place p (MK_VCACHE_SIZE: outside) with n triangles still to come */
+/* a vertex's score at place p (MK_VCACHE_SIZE: outside) with n corners still to come */
 static inline int32_t mk_vcache_score_(uint32_t p, uint32_t n)
 {
 #if defined(MK_MUTATE) && MK_MUTATE == 390

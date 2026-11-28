@@ -2,11 +2,15 @@
    the same bytes. Each result's hash is printed on a BITS line, and check.sh requires a build without OpenMP to print
    the same lines. Also: the batch queries against their single calls, the sdf cases reaching the stages they are meant
    to (odd rows, near nodes, several tiles), CG's block sums against one serial sum (written out here), the block
-   arithmetic near LONG_MAX, and mk_welch from two threads on one plan (a row, no BITS line). */
+   arithmetic near LONG_MAX, and mk_welch from two threads on one plan (a row, no BITS line). The distance transform
+   (mk_edt.h): its three grid calls; the GPU kits' reduction tree (mk_red.h). */
 #include "../include/mk_sparse.h"
+#include "../include/mk_amg.h"
 #include "../include/mk_sdf.h"
 #include "../include/mk_hhd.h"
 #include "../include/mk_spec.h"
+#include "../include/mk_edt.h"
+#include "../include/mk_red.h"
 #include "t.h"
 #include <limits.h>
 #include <stdint.h>
@@ -224,6 +228,38 @@ int main(void)
     CHECK(!r5 && !r4 && dmax <= 1e-9 * xmax && abs(it5 - it4) <= 2 && !same_bits,
           "CG, 24^3 Laplacian, tol 1e-10: block sums against one serial sum: x differs by %.2g of its largest (%s), %d and %d iterations", dmax / xmax,
           same_bits ? "bit for bit the same" : "bits differ", it5, it4);
+    /* GMRES(30) with Jacobi on the convection-diffusion operator; the AMG hierarchy of the Laplacian (its coarse operators,
+       prolongators and smoother estimates) with CG and a V-cycle */
+    for (int r = 0; r < NRUN; r++) {
+        threads(nthr[r]);
+        mk_gmres_opts go = mk_gmres_defaults();
+        go.restart = 30, go.maxit = 3000, go.rtol = 1e-10;
+        mk_gmres_report gr;
+        memset(x, 0, sizeof(double) * (size_t)n);
+        const int ret = mk_gmres(&C, b, x, MK_PC_JACOBI, &go, &gr);
+        const double tail[4] = {ret, gr.iters, gr.cycles, gr.res};
+        hs[r] = fnv(tail, sizeof tail, fnv(x, sizeof(double) * (size_t)n, FNV0));
+    }
+    same("mk_gmres Jacobi (convection-diffusion)", hs);
+    for (int r = 0; r < NRUN; r++) {
+        threads(nthr[r]);
+        mk_amg G;
+        int it = -1, ret = mk_amg_build(&G, &A, NULL, 0, NULL, 1, NULL, NULL);
+        double rr = -1;
+        uint64_t h = FNV0;
+        for (int l = 0; l < G.nl && !ret; l++) {
+            const mk_amg_level *L = G.L + l;
+            h = fnv(&L->lmax, sizeof L->lmax, fnv(L->dinv, sizeof(double) * (size_t)L->n, h));
+            if (l) h = fnv(L->A.val, sizeof(double) * (size_t)L->A.rowptr[L->n], fnv(L->A.col, sizeof(int) * (size_t)L->A.rowptr[L->n], h));
+            if (l < G.nl - 1) h = fnv(L->P.val, sizeof(double) * (size_t)L->P.rowptr[L->n], fnv(L->P.col, sizeof(int) * (size_t)L->P.rowptr[L->n], h));
+        }
+        memset(x, 0, sizeof(double) * (size_t)n);
+        if (!ret) ret = mk_cg_pc(&A, b, x, mk_amg_pc, &G, 1e-10, 500, &it, &rr);
+        const double tail[4] = {ret, it, rr, G.nl};
+        hs[r] = fnv(tail, sizeof tail, fnv(x, sizeof(double) * (size_t)n, h));
+        mk_amg_free(&G);
+    }
+    same("mk_amg_build and mk_cg_pc with mk_amg_pc", hs);
     mk_csr_free(&A), mk_csr_free(&Pd), mk_csr_free(&C), free(b);
 
     /* sdf: a torus (several tiles), an open sphere (odd rows: the winding number), a box with nodes 1e-5 h off its faces (near nodes) */
@@ -327,6 +363,50 @@ int main(void)
         }
         CHECK(ok, "mk_par near LONG_MAX: %d of %d counts from 2^62 + 1 to LONG_MAX cut into at most %d blocks of the exact ceiling's length, tiling [0, n)", nok,
               (int)(sizeof nv / sizeof *nv), MK_PAR_NBLK);
+    }
+    { /* the distance transform: real-valued sources on a 37 x 41 x 43 grid, with labels, and a ball's signed distance */
+        enum { EX = 37, EY = 41, EZ = 43, EV = EX * EY * EZ };
+        float *e0 = malloc(sizeof(float) * 3 * (size_t)EV), *e = e0 + EV, *s = e + EV;
+        int32_t *lab = malloc(sizeof(int32_t) * (size_t)EV);
+        unsigned char *in = malloc(EV);
+        uint64_t hl[3], hg[3];
+        for (long i = 0; i < EV; i++) {
+            const double r = t_rand();
+            e0[i] = r > 0.9 ? (float)(50 * (r - 0.9)) : MK_EDT_FAR;
+            const int x = (int)(i / (EY * EZ)) - 18, y = (int)(i / EZ % EY) - 21, z = (int)(i % EZ) - 20;
+            in[i] = x * x + y * y + z * z < 150;
+        }
+        for (int r = 0; r < NRUN; r++) {
+            for (long i = 0; i < EV; i++) e[i] = e0[i], lab[i] = (int32_t)i;
+            threads(nthr[r]), mk_edt3_f32(e, EX, EY, EZ), hs[r] = fnv(e, sizeof(float) * (size_t)EV, FNV0);
+            for (long i = 0; i < EV; i++) e[i] = e0[i];
+            mk_edt3_label_f32(e, lab, 4, EX, EY, EZ), hl[r] = fnv(lab, sizeof(int32_t) * (size_t)EV, fnv(e, sizeof(float) * (size_t)EV, FNV0));
+            for (long i = 0; i < EV; i++) s[i] = NAN;
+            mk_edt3_signed_f32(in, s, EX, EY, EZ, 0.5), hg[r] = fnv(s, sizeof(float) * (size_t)EV, FNV0);
+        }
+        same("mk_edt3_f32 (37 x 41 x 43)", hs);
+        same("mk_edt3_label_f32 (37 x 41 x 43)", hl);
+        same("mk_edt3_signed_f32 (37 x 41 x 43)", hg);
+        free(e0), free(lab), free(in);
+    }
+    { /* the GPU kits' reduction tree: 1,000,003 values over 40 binary orders of magnitude */
+        enum { RN = 1000003 };
+        double *rx = malloc(sizeof(double) * RN);
+        float *rf = malloc(sizeof(float) * RN);
+        for (long i = 0; i < RN; i++) rx[i] = t_rand() * exp2(40 * t_rand()), rf[i] = (float)rx[i];
+        uint64_t hd[3], he[3], hw[3];
+        for (int r = 0; r < NRUN; r++) {
+            threads(nthr[r]);
+            const double s = mk_red_sum(rx, RN), p = mk_red_dot_f32(rf, rf, RN), mx = mk_red_max(rx, RN), ma = mk_red_maxabs(rx, RN);
+            mk_welford w;
+            mk_red_welford(rx, RN, &w);
+            hs[r] = fnv(&s, sizeof s, FNV0), hd[r] = fnv(&p, sizeof p, FNV0), he[r] = fnv(&ma, sizeof ma, fnv(&mx, sizeof mx, FNV0)), hw[r] = fnv(&w, sizeof w, FNV0);
+        }
+        same("mk_red_sum (1,000,003)", hs);
+        same("mk_red_dot_f32 (1,000,003)", hd);
+        same("mk_red_max, mk_red_maxabs (1,000,003)", he);
+        same("mk_red_welford (1,000,003)", hw);
+        free(rx), free(rf);
     }
 #ifdef _OPENMP
     { /* two threads share one const mk_spec plan, each with its own signal, 100 rounds: every answer equals the

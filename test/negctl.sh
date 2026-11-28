@@ -52,4 +52,62 @@ if want 5; then
 	tree i && $CC $F -DMK_MUTATE=98 "$W/i/test/t_par.c" -o "$W/i/t" -lm && "$W/i/t" > "$W/i.out"
 	say "98 without OpenMP" "$(row "$W/i.out" "mk_bvh_inside_many: the single calls")" "t_par inside vs single"
 fi
+# 6. t_edt's row of a grid with no source keeping MK_EDT_FAR, against float breakpoints (planted fault 620, 1.14.0's
+# form) with a far value too small to absorb the squared distances (1e10: a line's (q - v)^2 adds to it)
+if want 6; then
+	tree e && sed -i 's/#define MK_EDT_FAR 1e20f/#define MK_EDT_FAR 1e10f/' "$W/e/include/mk_edt.h" &&
+		grep -q 'MK_EDT_FAR 1e10f' "$W/e/include/mk_edt.h" && $CC $F -DMK_MUTATE=620 "$W/e/test/t_edt.c" -o "$W/e/t" -lm && "$W/e/t" > "$W/e.out"
+	say "float breakpoints with a far value of 1e10" "$(row "$W/e.out" "no source: a line of 65536 points")" "t_edt no source"
+fi
+# 7-10. t_edt's rows that no planted fault reaches, each against its header changed one way: 7 the signed form taking any
+# step but NaN; 8 a negative side let through (two of them make a positive count); 9 the signed form's half step not
+# scaled by h; 10 the one-line form reading the line where it writes it
+edtneg() { # control number, sed expression, a string the change must leave, the row's text, what was done
+	if want "$1"; then
+		tree "e$1" && sed -i "$2" "$W/e$1/include/mk_edt.h" && grep -qF "$3" "$W/e$1/include/mk_edt.h" &&
+			$CC $F "$W/e$1/test/t_edt.c" -o "$W/e$1/t" -lm && "$W/e$1/t" > "$W/e$1.out"
+		say "$5" "$(row "$W/e$1.out" "$4")" "t_edt control $1"
+	fi
+}
+edtneg 7 's/!(h > 0 \&\& isfinite(h))) return -1;/isnan(h)) return -1;/' 'isnan(h)) return -1;' "signed: a step of 0" "any step but NaN taken"
+edtneg 8 's/if (nx < 0 || ny < 0 || nz < 0 || (double)nx \* ny \* nz > 4e18) return -1;/if ((double)nx * ny * nz > 4e18) return -1;/' 'if ((double)nx * ny * nz > 4e18) return -1;' "a negative side (or two)" "a negative side let through"
+edtneg 9 's/(float)((sqrt((double)d) - half) \* h)/(float)(sqrt((double)d) * h - half)/' '(float)(sqrt((double)d) * h - half)' "signed: twice the step" "the half step not scaled"
+edtneg 10 's/^    mk_edt_line_(g, d, n, v, z, NULL);/    mk_edt_line_(f, d, n, v, z, NULL);/' '    mk_edt_line_(f, d, n, v, z, NULL);' "the line in place gives the same bits" "the line read where it is written"
+# 11-14. t_f32's rows that no planted fault reaches, against mk_f32.h changed one way: 11 mk_ftz_end giving nothing back;
+# 12 FTZ off, DAZ alone; 13 no place for the mode taken; 14 a reciprocal's sign lost
+f32neg() { # control number, sed expression, a string the change must leave, the row's text, what was done
+	if want "$1"; then
+		tree "f$1" && sed -i "$2" "$W/f$1/include/mk_f32.h" && grep -qF "$3" "$W/f$1/include/mk_f32.h" &&
+			$CC $F "$W/f$1/test/t_f32.c" -o "$W/f$1/t" -lm && "$W/f$1/t" > "$W/f$1.out"
+		say "$5" "$(row "$W/f$1.out" "$4")" "t_f32 control $1"
+	fi
+}
+if [ "$(uname -m)" = x86_64 ]; then
+	f32neg 11 's/^    _mm_setcsr((unsigned)saved);/    (void)saved;/' '    (void)saved;' "after mk_ftz_end the denormals are back" "mk_ftz_end a no-op"
+	f32neg 12 's/_mm_setcsr(csr | 0x8040u);/_mm_setcsr(csr | 0x0040u);/' '_mm_setcsr(csr | 0x0040u);' "flushing: a denormal product becomes 0" "DAZ without FTZ"
+fi
+f32neg 13 's/if (!saved) return -1;/if (!saved) return 0;/' 'if (!saved) return 0;' "no place for the mode refused" "no place for the mode taken"
+f32neg 14 's|inv\[i\] = (float)(1.0 / x\[i\]);|inv[i] = (float)(1.0 / __builtin_fabs(x[i]));|' 'inv[i] = (float)(1.0 / __builtin_fabs(x[i]));' "0 and -0 give +-INFINITY" "the sign lost"
+# 15-17. t_red's rows that no planted fault reaches, against mk_red.h changed one way: 15 max and min swapped; 16 a lane's
+# m2 left unupdated; 17 a NaN no longer winning an extremum
+redneg() { # control number, sed expression, a string the change must leave, the row's text, what was done
+	if want "$1"; then
+		tree "r$1" && sed -i "$2" "$W/r$1/include/mk_red.h" && grep -qF "$3" "$W/r$1/include/mk_red.h" &&
+			$CC $F "$W/r$1/test/t_red.c" -o "$W/r$1/t" -lm && "$W/r$1/t" > "$W/r$1.out"
+		say "$5" "$(row "$W/r$1.out" "$4")" "t_red control $1"
+	fi
+}
+redneg 15 's/return op == 1 ? mk_fmin(a, b) : mk_fmax(a, b);/return op == 1 ? mk_fmax(a, b) : mk_fmin(a, b);/' 'return op == 1 ? mk_fmax(a, b) : mk_fmin(a, b);' "max, min and maxabs the tree" "max and min swapped"
+redneg 16 's/a->n += 1, a->mean += d \/ a->n, a->m2 += d \* (xv - a->mean);/a->n += 1, a->mean += d \/ a->n;/' 'a->n += 1, a->mean += d / a->n;' "mean and variance of 100,003 values" "m2 not updated"
+redneg 17 's/    if (a != a || b != b) return a + b;/    (void)0;/' '    (void)0;' "a NaN gives NaN in the sum, max" "a NaN not winning"
+# 18. the thread rows of t_poisson and t_dct (the same bytes at 1, 2 and 12 threads), built with -fopenmp, against copies
+# whose runs of lines follow the thread count, each run one pair or line short when there is more than one
+if want 18; then
+	tree p && sed -i 's/const int nr = nl < MK_POIS_LANES_ ? (int)nl : MK_POIS_LANES_;/const int nr = MK_PAR_NTHREADS_();/; s|const size_t per = (nl + (size_t)nr - 1) / (size_t)nr;|const size_t per = nl / (size_t)nr - (nr > 1);|' "$W/p/include/mk_poisson.h" &&
+		grep -q 'nl / (size_t)nr - (nr > 1)' "$W/p/include/mk_poisson.h" && $CC $F -fopenmp -DMK_MUTATE=0 "$W/p/test/t_poisson.c" -o "$W/p/t" -lm && "$W/p/t" > "$W/p.out"
+	say "runs of lines by thread count" "$(row "$W/p.out" "the same bytes at 1, 2 and 12 threads")" "t_poisson threads"
+	tree d && sed -i 's/const int nr = np < MK_DCT_LANES_ ? (int)np : MK_DCT_LANES_;/const int nr = MK_PAR_NTHREADS_();/; s|const size_t per = (np + (size_t)nr - 1) / (size_t)nr;|const size_t per = np / (size_t)nr - (nr > 1);|' "$W/d/include/mk_dct.h" &&
+		grep -q 'np / (size_t)nr - (nr > 1)' "$W/d/include/mk_dct.h" && $CC $F -fopenmp -DMK_MUTATE=0 "$W/d/test/t_dct.c" -o "$W/d/t" -lm && "$W/d/t" > "$W/d.out"
+	say "runs of pairs by thread count" "$(row "$W/d.out" "the same bytes at 1, 2 and 12 threads")" "t_dct threads"
+fi
 exit "$bad"

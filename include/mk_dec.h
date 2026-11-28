@@ -24,8 +24,8 @@
    one of its edges under the same refusals; one that still stands is tried once more under the link, keep, seam and
    crossing refusals alone (a needle only by an edge under 20 minalt).
    Single-threaded.
-   Size: the marks are 32-bit stamps, about 48 per collapse on an icosphere; past 2^32 of them (about 9e7 collapses, an
-   input near 1e8 vertices) a stale mark can read as current. */
+   Size: the marks are 32-bit stamps, about 48 per collapse on an icosphere; before they wrap (past 2^32 of them, about 9e7
+   collapses, an input near 1e8 vertices) every mark is cleared, so a stale one never reads as current. */
 #ifndef MK_DEC_H
 #define MK_DEC_H
 #include "mk_geom.h"
@@ -209,10 +209,18 @@ static inline void mk_dec_fan_del_(mk_dec_ *c, int v, int t)
     for (int i = 0; i < c->NVT[v]; i++)
         if (mk_dec_vt_(c, v)[i] == t) { mk_dec_vt_(c, v)[i] = mk_dec_vt_(c, v)[--c->NVT[v]]; return; }
 }
+/* the next two marks, MARKS and MARKS + 1: every mark cleared first when they would wrap */
+static inline void mk_dec_stamp_(mk_dec_ *c)
+{
+#if !(defined(MK_MUTATE) && MK_MUTATE == 454) /* planted fault 454: the marks left to wrap */
+    if (c->MARKS >= UINT_MAX - 3) memset(c->MARK, 0, sizeof *c->MARK * (size_t)c->nv), c->MARKS = 0;
+#endif
+    c->MARKS += 2;
+}
 static inline int mk_dec_nbrs_(mk_dec_ *c, int u, int *nb)
 {
     int n = 0;
-    c->MARKS += 2; /* past mk_dec_cheap_'s MARKS + 1, so its common vertices do not read as seen */
+    mk_dec_stamp_(c); /* past mk_dec_cheap_'s MARKS + 1, so its common vertices do not read as seen */
     for (int i = 0; i < c->NVT[u]; i++)
         for (int k = 0; k < 3; k++) {
             const int x = mk_dec_f_(c, mk_dec_vt_(c, u)[i])[k];
@@ -620,7 +628,7 @@ static inline int mk_dec_cheap_(mk_dec_ *c, int u, int v)
     }
     const int need = c->bnd[u] ? 1 : 2; /* a rim vertex goes only along the rim, onto a rim neighbour over a rim edge */
     if ((c->bnd[u] && !c->bnd[v]) || no != need || (need == 2 && opp[0] == opp[1])) return 0;
-    c->MARKS += 2;
+    mk_dec_stamp_(c);
     for (int i = 0; i < c->NVT[u]; i++)
         for (int k = 0; k < 3; k++) c->MARK[mk_dec_f_(c, mk_dec_vt_(c, u)[i])[k]] = c->MARKS;
     int common = 0;
@@ -1032,7 +1040,7 @@ static inline long mk_dec_cleanup_(mk_dec_ *c, double minalt, long *alive, long 
             if (mk_dec_kill_(c, t, INFINITY)) got++, (*alive)--;
             else { /* a crossing triangle by any edge, a needle only by an edge under 20 minalt */
                 c->relax = 1;
-                if (mk_dec_kill_(c, t, mk_dec_bad_(c, t, 0) ? INFINITY : c->relaxlen)) got++, (*alive)--, c->nrelax++;
+                if (mk_dec_kill_(c, t, mk_dec_bad_(c, t, 0) ? (double)INFINITY : c->relaxlen)) got++, (*alive)--, c->nrelax++;
                 c->relax = 0;
             }
         }
@@ -1098,7 +1106,7 @@ static inline int mk_decimate_map(const double *V, int nv, const int *T, int nt,
 #endif
     c.maxedge2 = o->maxedge > 0 ? fmax(o->maxedge * o->maxedge, 0x1p-1074) : 0;
     c.cos2 = o->fold > 0 ? cos(o->fold * 3.14159265358979323846 / 180) : 0, c.cmin = o->minangle > 0 ? cos(o->minangle * 3.14159265358979323846 / 180) : 2;
-    c.gc = fmin(o->maxedge > 0 ? 0.5 * o->maxedge : INFINITY, 4 * el), c.samp = o->dist / 0.3, c.ftol = 1e-9 * el, c.minalt = o->minalt, c.relaxlen = 20 * o->minalt;
+    c.gc = fmin(o->maxedge > 0 ? 0.5 * o->maxedge : (double)INFINITY, 4 * el), c.samp = o->dist / 0.3, c.ftol = 1e-9 * el, c.minalt = o->minalt, c.relaxlen = 20 * o->minalt;
     if (!(c.gc > 0)) c.gc = 1;
 #if defined(MK_MUTATE) && MK_MUTATE == 227
     c.gs = c.gc;

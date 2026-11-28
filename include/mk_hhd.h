@@ -19,21 +19,25 @@
    frame's corners; a pixel's gradient is the 2 x 2 box difference of its four corners. So div(rot psi) and curl(grad
    phi) vanish at every inner corner to rounding, and phi and psi are least-squares fits: A phi = -div v and A psi =
    curl v at the inner corners (div and curl the box differences there, A the box Laplacian). A's sine modes have the
-   values 2 (1 - cos(pi k / nx) cos(pi l / ny)): the solve is a sine transform along one axis (mk_fftm, length 2 ny, or
-   2 nx when those transforms count under 0.8 of the others) and, for each mode l of n along it, the tridiagonal
-   (-cos(pi l / n), 2, -cos(pi l / n)) along the other (mk_tridiag). The box differences are exact on quadratic fields,
-   which is what a pinhole camera's flow over a plane is (Longuet-Higgins and Prazdny 1980). A pattern that alternates
-   pixel by pixel has no box divergence or curl, so such noise stays in the harmonic part.
+   values 2 (1 - cos(pi k / nx) cos(pi l / ny)): the solve is a sine transform along one axis (DST-I, mk_dct.h, on
+   mk_fftm of length 2 ny, or 2 nx when those transforms count under 0.8 of the others) and, for each mode l of n along
+   it, the tridiagonal (-cos(pi l / n), 2, -cos(pi l / n)) along the other (mk_tridiag). The box differences are exact
+   on quadratic fields, which is what a pinhole camera's flow over a plane is (Longuet-Higgins and Prazdny 1980). A
+   pattern that alternates pixel by pixel has no box divergence or curl, so such noise stays in the harmonic part.
    Accuracy (test/t_hhd.c, sizes from 2 x 2 to 3840 x 2160, random, camera and smooth fields): gx + rx + hx, summed in
    that order, is u to within 4 ulps of the largest of the four at that pixel (2 at most in the tests), and so for y;
    the parts are orthogonal up to the solve's rounding, |cos| <= 1e-10 between any two (1.2e-11 at most, at 3840 x 2160;
    2.6e-11 at 7680 x 4320).
-   mk_hhd_init(H, nx, ny): nx, ny >= 2 (and their product under 2^31); 0, or -1 (no memory; H is then empty).
+   mk_hhd_init(H, nx, ny): nx from 2 to 2^28, ny from 2 to 2^27, and the corners (nx + 1) (ny + 1) at most INT_MAX (so
+   46340 x 46340 is refused); 0, or -1 (a size out of range, no memory; H is then empty).
    mk_hhd_free.
    mk_hhd_split(H, u, v): u, v nx * ny, index j nx + i (x fastest), any units (pixels per frame, per second); fills H's
    parts gx, gy, rx, ry, hx, hy (the same layout) and phi, psi ((nx + 1) (ny + 1), index j (nx + 1) + i for corner
-   (i - 1/2, j - 1/2)). 0, or -1 (H not initialized, a value not finite: every part NaN). Threads (with -fopenmp): the
-   transforms by lines and the solves by modes, in lanes fixed by count, so the same bytes at any thread count.
+   (i - 1/2, j - 1/2)). 0, or -1 (H not initialized, a value not finite, or a part or potential that overflows: every
+   part NaN). A potential grows with the frame, so the field's reach toward DBL_MAX falls with its size: a random field
+   splits up to about 4e307 at 2 x 2, 6e306 at 16 x 16 and 4e304 at 1024 x 576, and at any size down to the least
+   subnormal. Threads (with -fopenmp): the transforms by lines and the solves by modes, in lanes fixed by count, so the
+   same bytes at any thread count.
    mk_hhd_readout(H, cx, cy, R), after a split; (cx, cy) the principal point in pixels (NaN: the frame's centre):
      expand   half the mean divergence of the gradient part over the inner corners: a(x - x0) gives a; an approach at
               speed W to a wall at Z gives W / Z, 1 / the time to contact. Per the field's time unit.
@@ -55,13 +59,15 @@
               heading: a pan's near-uniform part moves foe and leaves no residual (the tests: 40 px moved, 0.1 px
               rms), as one view cannot tell it from a turned heading. NaN with foe.
      e[3]     the gradient, rotational and harmonic parts' shares of the field's energy (sum |part|^2 / sum |v|^2; they
-              add to 1).
+              add to 1). NaN where that sum overflows (values past about 1e154 / sqrt(nx ny)) or is 0 (a zero field, or
+              every value under about 2e-162, whose squares underflow).
    Header only, C23.
-   Speed: on one thread of an x86-64 desktop, 1920 x 1080 splits in 0.08 s and 3840 x 2160 in 0.36 s. Every height from
+   Speed: on one thread of an x86-64 desktop, 1920 x 1080 splits in 0.09 s and 3840 x 2160 in 0.36 s. Every height from
    2 to 2160 at width 1920 takes within 1.1 times 1080's time a pixel (a height such as 1031, whose 2 ny has a large
    prime factor, transforms along x instead); a frame awkward both ways, such as 1031 x 1031, about 2.4 times. */
 #ifndef MK_HHD_H
 #define MK_HHD_H
+#include "mk_dct.h"
 #include "mk_fft.h"
 #include "mk_linalg.h"
 #include "mk_par.h"
@@ -79,10 +85,10 @@ typedef struct {
     int nx, ny;
     double *gx, *gy, *rx, *ry, *hx, *hy;
     double *phi, *psi;
-    mk_fftm f_;           /* length 2 nt, nt the transformed axis's pixel count: ny, or nx when tx_ */
+    mk_dct f_;            /* DST-I of nt - 1, nt the transformed axis's pixel count: ny, or nx when tx_ */
     int tx_;              /* 0: the sine transform along y and the solves along x; 1: the other way round */
     double *zr_, *zi_;    /* (nx - 1) (ny - 1) inner corners: -div then phi; curl then psi */
-    double complex *buf_; /* per lane, lw_ values: MK_HHD_COLS_ lines of 2 nt, a work line of 2 nt, the transform's scratch */
+    double complex *buf_; /* per lane, lw_ values: MK_HHD_COLS_ lines of nt - 1 for each potential, gathered, and the sine transform's work */
     size_t lw_;
     double *tri_;         /* per lane: a, b, c and a gathered line of the solves' length */
 } mk_hhd;
@@ -94,7 +100,7 @@ typedef struct {
 
 static inline void mk_hhd_free(mk_hhd *H)
 {
-    free(H->gx), free(H->zr_), free(H->buf_), free(H->tri_), mk_fftm_free(&H->f_);
+    free(H->gx), free(H->zr_), free(H->buf_), free(H->tri_), mk_dct_free(&H->f_);
     memset(H, 0, sizeof *H);
 }
 static inline int mk_hhd_init(mk_hhd *H, int nx, int ny)
@@ -108,8 +114,8 @@ static inline int mk_hhd_init(mk_hhd *H, int nx, int ny)
     const int tx = (double)(ny - 1) * cx < 0.8 * (double)(nx - 1) * cy;
     const int nt = tx ? nx : ny, ns = tx ? ny : nx;
     const size_t nc = (size_t)nx * (size_t)ny, nv = (size_t)(nx + 1) * (size_t)(ny + 1), ni = (size_t)(nx - 1) * (size_t)(ny - 1);
-    if (mk_fftm_plan(&H->f_, 2 * nt)) { mk_hhd_free(H); return -1; }
-    H->tx_ = tx, H->lw_ = (size_t)(MK_HHD_COLS_ + 1) * 2 * (size_t)nt + mk_fftm_scratch_(&H->f_);
+    if (mk_dct_plan(&H->f_, MK_DST_I, nt - 1)) { mk_hhd_free(H); return -1; }
+    H->tx_ = tx, H->lw_ = (size_t)MK_HHD_COLS_ * (size_t)(nt - 1) + mk_dct_work(&H->f_);
     H->gx = malloc(sizeof(double) * (6 * nc + 2 * nv));
     H->zr_ = malloc(sizeof(double) * 2 * ni);
     H->buf_ = malloc(sizeof(double complex) * (size_t)MK_HHD_LANES_ * H->lw_);
@@ -124,23 +130,20 @@ static inline int mk_hhd_init(mk_hhd *H, int nx, int ny)
    imaginary parts at once; times sc. Line i, point k is at k st + i sl (st, sl: the axes' strides in zr_). */
 static inline void mk_hhd_dst_(mk_hhd *H, int lane, int i0, int i1, double sc)
 {
-    const int nt = H->tx_ ? H->nx : H->ny, L = 2 * nt;
-    const size_t Nx = (size_t)H->nx - 1, st = H->tx_ ? 1 : Nx, sl = H->tx_ ? Nx : 1;
-    double complex *col = H->buf_ + (size_t)lane * H->lw_, *w = col + (size_t)MK_HHD_COLS_ * L, *scr = mk_fftm_scratch_(&H->f_) ? w + L : NULL;
-    for (int i = i0; i < i1; i++) col[(size_t)(i - i0) * L] = col[(size_t)(i - i0) * L + nt] = 0;
-    for (int k = 1; k < nt; k++) /* each line made odd about 0 and nt */
-        for (int i = i0; i < i1; i++) {
-            const size_t q = (size_t)(k - 1) * st + (size_t)i * sl;
-            double complex *y = col + (size_t)(i - i0) * L;
-            y[k] = CMPLX(H->zr_[q], H->zi_[q]), y[L - k] = CMPLX(-H->zr_[q], -H->zi_[q]);
-        }
-    for (int i = i0; i < i1; i++) mk_fftm_x_(&H->f_, col + (size_t)(i - i0) * L, w, scr, 0);
-    for (int k = 1; k < nt; k++) /* the odd sequence's transform is -2 i times the sine sums */
-        for (int i = i0; i < i1; i++) {
-            const size_t q = (size_t)(k - 1) * st + (size_t)i * sl;
-            const double complex y = col[(size_t)(i - i0) * L + k];
-            H->zr_[q] = -cimag(y) * (sc / 2), H->zi_[q] = creal(y) * (sc / 2);
-        }
+    const int Nt = (H->tx_ ? H->nx : H->ny) - 1;
+    const size_t Nx = (size_t)H->nx - 1;
+    double complex *w = H->buf_ + (size_t)lane * H->lw_;
+    if (H->tx_) { /* lines along x: each in place */
+        for (int i = i0; i < i1; i++) mk_dct_pair(&H->f_, H->zr_ + (size_t)i * Nx, H->zi_ + (size_t)i * Nx, 1, sc / 2, w + (size_t)MK_HHD_COLS_ * Nt);
+        return;
+    }
+    /* lines along y, gathered MK_HHD_COLS_ at a time: point k of line i is at k Nx + i */
+    double *ga = (double *)w, *gb = ga + (size_t)MK_HHD_COLS_ * Nt;
+    for (int k = 0; k < Nt; k++)
+        for (int i = i0; i < i1; i++) ga[(size_t)(i - i0) * Nt + k] = H->zr_[(size_t)k * Nx + i], gb[(size_t)(i - i0) * Nt + k] = H->zi_[(size_t)k * Nx + i];
+    for (int i = i0; i < i1; i++) mk_dct_pair(&H->f_, ga + (size_t)(i - i0) * Nt, gb + (size_t)(i - i0) * Nt, 1, sc / 2, w + (size_t)MK_HHD_COLS_ * Nt);
+    for (int k = 0; k < Nt; k++)
+        for (int i = i0; i < i1; i++) H->zr_[(size_t)k * Nx + i] = ga[(size_t)(i - i0) * Nt + k], H->zi_[(size_t)k * Nx + i] = gb[(size_t)(i - i0) * Nt + k];
 }
 /* the tridiagonal solves along the other axis for modes l0 .. l1 - 1; 0 or -1 */
 static inline int mk_hhd_tri_(mk_hhd *H, int lane, int l0, int l1)

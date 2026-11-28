@@ -1,6 +1,8 @@
 /* mathkit: sparse matrices and Krylov solvers. CSR (compressed rows, columns sorted, duplicates summed) built from
    triplets, or from a symmetric matrix's lower triangle in 3x3 block CSR. Conjugate gradients with no, Jacobi, 3x3
-   block-Jacobi or incomplete-Cholesky IC(0) preconditioning; BiCGSTAB for nonsymmetric systems. Both solvers: x holds
+   block-Jacobi or incomplete-Cholesky IC(0) preconditioning; BiCGSTAB for nonsymmetric systems; each also with a
+   caller's preconditioner (mk_cg_pc, mk_bicgstab_pc: an mk_op_fn callback, such as mk_amg.h's V-cycle or mk_krylov.h's
+   Chebyshev smoother). The solvers: x holds
    the first guess and gets the answer; tol is on |b - A x| / |b|; return 0 converged, 1 not within maxit, -1 breakdown,
    no memory, a bad argument or an answer that is not finite. The solvers work in units of a power of two near b's
    largest entry, so any scale of b gives the same iterations and x scaled exactly. A itself is not rescaled: entries
@@ -116,6 +118,10 @@ static inline void mk_csr_matvec(const mk_csr *A, const double *x, double *y)
 }
 
 enum { MK_PC_NONE = 0, MK_PC_JACOBI = 1, MK_PC_BJACOBI3 = 2, MK_PC_IC0 = 3, MK_PC_MEANFREE = 16 };
+/* a caller's linear operator or preconditioner: y = Op x for n-vectors x and y, which do not overlap; 0, or nonzero for
+   a failure, which the solver then returns as -1 */
+typedef int mk_op_fn(void *ctx, const double *x, double *y);
+enum { MK_PC_USER_ = 4 }; /* internal: the caller's callback (mk_cg_pc, mk_bicgstab_pc) */
 
 /* IC(0): L on the lower pattern of A, A ~ L L^T. A breakdown (a pivot <= 0) retries with the diagonal raised by
    1e-3, 4e-3, ... up to 0.256 (Manteuffel 1980's shift). */
@@ -188,7 +194,7 @@ static inline void mk_ic0_apply_(const mk_ic0_ *L, const double *r, double *z)
     }
 }
 
-typedef struct { int kind; double *d; mk_ic0_ ic; } mk_pc_;
+typedef struct { int kind; double *d; mk_ic0_ ic; mk_op_fn *fn; void *ctx; } mk_pc_;
 static inline int mk_pc_build_(mk_pc_ *P, const mk_csr *A, int kind)
 {
     int n = A->n;
@@ -241,11 +247,14 @@ static inline void mk_pc_apply_blk_(const mk_pc_ *P, const double *r, double *z,
             for (int a = 0; a < 3; a++) z[3 * b + a] = o[3 * a] * x[0] + o[3 * a + 1] * x[1] + o[3 * a + 2] * x[2];
         }
 }
-static inline void mk_pc_apply_(const mk_pc_ *P, int n, const double *r, double *z)
+/* 0, or -1 when the caller's callback failed */
+static inline int mk_pc_apply_(const mk_pc_ *P, int n, const double *r, double *z)
 {
+    if (P->kind == MK_PC_USER_) return P->fn(P->ctx, r, z) ? -1 : 0;
     if (P->kind == MK_PC_NONE) memcpy(z, r, sizeof *z * (size_t)n);
     else if (P->kind == MK_PC_IC0) mk_ic0_apply_(&P->ic, r, z);
     else MK_PAR_FOR_(P->kind == MK_PC_JACOBI ? n : n / 3, i0, i1, mk_pc_apply_blk_(P, r, z, i0, i1));
+    return 0;
 }
 static inline void mk_pc_free_(mk_pc_ *P)
 {
@@ -346,15 +355,17 @@ static inline void mk_meanfree_(double *r, int n)
    the recurrence's residual reaches tol, b - A x is formed again, CG restarts from x while that is still past tol, and
    stops with 1 when a restart did not lower it (tol under the attainable accuracy). *iters counts the iterations of all
    passes. On -1 relres is the last the iteration had. A negative r z (an indefinite preconditioner) is -1. */
-static inline int mk_cg(const mk_csr *A, const double *b, double *x, int precond, double tol, int maxit, int *iters, double *relres)
+static inline int mk_cg_run_(const mk_csr *A, const double *b, double *x, int precond, mk_op_fn *M, void *mctx, double tol, int maxit,
+                             int *iters, double *relres)
 {
     int n = A->n, meanfree = precond & MK_PC_MEANFREE, kind = precond & 15, it = 0, ret = 1, last = 0;
     if (iters) *iters = 0;
     if (relres) *relres = NAN;
     mk_pc_ P = {0};
+    if (M) kind = P.kind = MK_PC_USER_, P.fn = M, P.ctx = mctx;
     double *w = malloc(sizeof(double) * 4 * (size_t)n);
     /* bits past MK_PC_MEANFREE refused */
-    if (!w || (precond & ~31) || mk_pc_build_(&P, A, kind)) { free(w); return -1; }
+    if (!w || (precond & ~31) || (!M && mk_pc_build_(&P, A, kind))) { free(w); return -1; }
     double *r = w, *z = r + n, *p = z + n, *q = p + n, sc, bn, rn, rnp = 0;
     /* a pass: the true residual, then CG from x until the recurrence's reaches tol, maxit, a stall or a breakdown */
     for (int pass = 0;; pass++) {
@@ -367,7 +378,7 @@ static inline int mk_cg(const mk_csr *A, const double *b, double *x, int precond
         /* a restart that did not lower b - A x ends it */
         if (last || it >= maxit || (pass && rn >= rnp)) { ret = 1; break; }
         rnp = rn;
-        mk_pc_apply_(&P, n, r, z);
+        if (mk_pc_apply_(&P, n, r, z)) { ret = -1; break; }
         if (meanfree) mk_meanfree_(z, n);
         memcpy(p, z, sizeof *p * (size_t)n);
         double rz = mk_dot_(r, z, n), rz0 = rz;
@@ -393,7 +404,7 @@ static inline int mk_cg(const mk_csr *A, const double *b, double *x, int precond
             if (kind == MK_PC_NONE && !meanfree) zz = r, rz2 = rr;
             else if (kind == MK_PC_JACOBI && !meanfree) MK_PAR_SUM_(n, i0, i1, mk_cg_pz_blk_(&P, r, z, i0, i1), rz2);
             else {
-                mk_pc_apply_(&P, n, r, z);
+                if (mk_pc_apply_(&P, n, r, z)) { ret = -1; break; }
                 if (meanfree) mk_meanfree_(z, n);
                 rz2 = mk_dot_(r, z, n);
             }
@@ -426,6 +437,27 @@ static inline int mk_cg(const mk_csr *A, const double *b, double *x, int precond
     mk_pc_free_(&P), free(w);
     return ret;
 }
+static inline int mk_cg(const mk_csr *A, const double *b, double *x, int precond, double tol, int maxit, int *iters, double *relres)
+{
+    return mk_cg_run_(A, b, x, precond, NULL, NULL, tol, maxit, iters, relres);
+}
+/* mk_cg with the caller's preconditioner M (mk_op_fn): M(mctx, r, z) sets z to about A^-1 r, and must be linear,
+   symmetric and positive definite (an AMG V-cycle or a Chebyshev smoother from zero is, for such an A, while the
+   smoother's interval covers D^-1 A's spectrum: mk_krylov.h; past it, r z < 0 and this returns -1). The r it is
+   handed is in the solver's units (b scaled by a power of two). M's failure is -1, as is M NULL. */
+static inline int mk_cg_pc(const mk_csr *A, const double *b, double *x, mk_op_fn *M, void *mctx, double tol, int maxit, int *iters, double *relres)
+{
+    if (!M) {
+        if (iters) *iters = 0;
+        if (relres) *relres = NAN;
+        return -1;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 518
+    return mk_cg_run_(A, b, x, MK_PC_NONE, NULL, mctx, tol, maxit, iters, relres); /* planted fault: the caller's preconditioner left out */
+#else
+    return mk_cg_run_(A, b, x, MK_PC_NONE, M, mctx, tol, maxit, iters, relres);
+#endif
+}
 
 /* BiCGSTAB's vector steps on [i0, i1) */
 static inline void mk_bi_start_blk_(const double *r, double *r0, double *p, double *v, long i0, long i1)
@@ -449,15 +481,17 @@ static inline void mk_bi_xr_blk_(double *x, double *r, const double *ph, const d
 /* BiCGSTAB (van der Vorst 1992), right-preconditioned (MK_PC_NONE, _JACOBI or _BJACOBI3) for a general A. As mk_cg: 0
    and 1 with the true residual, restarts from x while it is past tol and falling. MK_PC_IC0, MK_PC_MEANFREE and any
    other bit are refused (-1). */
-static inline int mk_bicgstab(const mk_csr *A, const double *b, double *x, int precond, double tol, int maxit, int *iters, double *relres)
+static inline int mk_bicgstab_run_(const mk_csr *A, const double *b, double *x, int precond, mk_op_fn *M, void *mctx, double tol, int maxit,
+                                   int *iters, double *relres)
 {
-    int n = A->n, it = 0, ret = 1, last = 0;
+    int n = A->n, it = 0, ret = 1, last = 0, pcf = 0;
     if (iters) *iters = 0;
     if (relres) *relres = NAN;
     mk_pc_ P = {0};
     if ((precond & 15) == MK_PC_IC0 || (precond & ~15)) return -1; /* IC(0), MK_PC_MEANFREE and any higher bit */
+    if (M) P.kind = MK_PC_USER_, P.fn = M, P.ctx = mctx;
     double *w = malloc(sizeof(double) * 8 * (size_t)n);
-    if (!w || mk_pc_build_(&P, A, precond & 15)) { free(w); return -1; }
+    if (!w || (!M && mk_pc_build_(&P, A, precond & 15))) { free(w); return -1; }
     double *r = w, *r0 = r + n, *p = r0 + n, *v = p + n, *s = v + n, *t = s + n, *ph = t + n, *sh = ph + n, sc, bn, rn, rnp = 0;
     for (int pass = 0;; pass++) { /* a pass, as mk_cg's */
         mk_csr_matvec(A, x, v);
@@ -477,7 +511,7 @@ static inline int mk_bicgstab(const mk_csr *A, const double *b, double *x, int p
             double beta = rho2 / rho * alpha / om;
             rho = rho2;
             MK_PAR_FOR_(n, i0, i1, mk_bi_p_blk_(r, v, beta, om, p, i0, i1));
-            mk_pc_apply_(&P, n, p, ph);
+            if (mk_pc_apply_(&P, n, p, ph)) { ret = -1, pcf = 1; break; }
             mk_csr_matvec(A, ph, v);
             double r0v = mk_dot_(r0, v, n);
             if (r0v == 0) { ret = -1; break; }
@@ -490,7 +524,7 @@ static inline int mk_bicgstab(const mk_csr *A, const double *b, double *x, int p
                 rn = sn, ret = 0;
                 break;
             }
-            mk_pc_apply_(&P, n, s, sh);
+            if (mk_pc_apply_(&P, n, s, sh)) { ret = -1, pcf = 1; break; }
             mk_csr_matvec(A, sh, t);
             double tt = mk_dot_(t, t, n);
             om = tt > 0 ? mk_dot_(t, s, n) / tt : 0;
@@ -505,7 +539,7 @@ static inline int mk_bicgstab(const mk_csr *A, const double *b, double *x, int p
             if (rn / bn <= tol) ret = 0;
         }
         if (ret < 0) { /* as mk_cg's */
-            if (pass && it == it0) ret = 1;
+            if (pass && it == it0 && !pcf) ret = 1;
             break;
         }
         last = ret;
@@ -517,5 +551,26 @@ static inline int mk_bicgstab(const mk_csr *A, const double *b, double *x, int p
     if (relres) *relres = rn / bn;
     mk_pc_free_(&P), free(w);
     return ret;
+}
+static inline int mk_bicgstab(const mk_csr *A, const double *b, double *x, int precond, double tol, int maxit, int *iters, double *relres)
+{
+    return mk_bicgstab_run_(A, b, x, precond, NULL, NULL, tol, maxit, iters, relres);
+}
+/* mk_bicgstab right-preconditioned by the caller's M (mk_op_fn): M(mctx, p, z) sets z to about A^-1 p, and must be
+   linear; the vectors it is handed are in the solver's units (b scaled by a power of two). M's failure is -1, as is M
+   NULL. */
+static inline int mk_bicgstab_pc(const mk_csr *A, const double *b, double *x, mk_op_fn *M, void *mctx, double tol, int maxit, int *iters,
+                                 double *relres)
+{
+    if (!M) {
+        if (iters) *iters = 0;
+        if (relres) *relres = NAN;
+        return -1;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 519
+    return mk_bicgstab_run_(A, b, x, MK_PC_NONE, NULL, mctx, tol, maxit, iters, relres); /* planted fault: the caller's preconditioner left out */
+#else
+    return mk_bicgstab_run_(A, b, x, MK_PC_NONE, M, mctx, tol, maxit, iters, relres);
+#endif
 }
 #endif

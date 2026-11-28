@@ -26,7 +26,7 @@ static inline mk_v3 mk_v3_norm(mk_v3 a)
     double m = fmax(fabs(a.x), fmax(fabs(a.y), fabs(a.z)));
     /* scaled by a power of two (exact): |a|^2 cannot under- or overflow, and where it could not anyway the result is
        the plain formula's */
-    if (m > 0 && m < INFINITY) {
+    if (m > 0 && m < (double)INFINITY) {
         int e = ilogb(m);
         a = (mk_v3){ldexp(a.x, -e), ldexp(a.y, -e), ldexp(a.z, -e)};
     }
@@ -61,7 +61,7 @@ static inline double mk_q_dot(mk_quat a, mk_quat b) { return a.w * b.w + a.x * b
 static inline mk_quat mk_q_norm(mk_quat q)
 {
     double m = fmax(fmax(fabs(q.w), fabs(q.x)), fmax(fabs(q.y), fabs(q.z)));
-    if (m > 0 && m < INFINITY) {
+    if (m > 0 && m < (double)INFINITY) {
         int e = ilogb(m);
         q = (mk_quat){ldexp(q.w, -e), ldexp(q.x, -e), ldexp(q.y, -e), ldexp(q.z, -e)};
     }

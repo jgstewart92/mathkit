@@ -95,8 +95,16 @@ static inline int mk_dopri(mk_odefn f, void *ctx, int n, double t0, double *y, d
         for (int i = 0; i < n; i++) {
             double ei = s * (e1 * k1[i] + e3 * k3[i] + e4 * k4[i] + e5 * k5[i] + e6 * k6[i] + e7 * k7[i]);
             double sc = c->atol + c->rtol * fmax(fabs(y[i]), fabs(yn[i]));
-            const double q = fabs(ei) / sc;
+#if defined(MK_MUTATE) && MK_MUTATE == 449
+            const double q = fabs(ei) / sc; /* planted fault 449: no error over a zero bound read as NaN */
+#else
+            const double q = ei == 0 && sc == 0 ? 0 : fabs(ei) / sc; /* no error within a zero bound passes: 0 <= 0 (atol 0, a zero component) */
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 452
+            if (q > err || q != q || err != err) err = q; /* planted fault 452: a later finite term replaces a NaN */
+#else
             if (q > err || q != q) err = q; /* a NaN in any component stays NaN (fmax would drop it) */
+#endif
         }
         if (!isfinite(err)) err = 1e10;
         hh = hs * fmin(5, fmax(0.2, 0.9 * pow(err + 1e-300, -0.2)));
@@ -223,8 +231,16 @@ static inline int mk_ode23s(mk_odefn f, mk_odejac jac, void *ctx, int n, double 
         double err = 0;
         for (int i = 0; i < n; i++) {
             double ei = hs / 6 * (k1[i] - 2 * k2[i] + k3[i]), sc = c->atol + c->rtol * fmax(fabs(y[i]), fabs(yn[i]));
-            const double q = fabs(ei) / sc;
+#if defined(MK_MUTATE) && MK_MUTATE == 450
+            const double q = fabs(ei) / sc; /* planted fault 450: no error over a zero bound read as NaN */
+#else
+            const double q = ei == 0 && sc == 0 ? 0 : fabs(ei) / sc; /* no error within a zero bound passes: 0 <= 0 (atol 0, a zero component) */
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 453
+            if (q > err || q != q || err != err) err = q; /* planted fault 453: a later finite term replaces a NaN */
+#else
             if (q > err || q != q) err = q; /* a NaN in any component stays NaN (fmax would drop it) */
+#endif
         }
         if (!isfinite(err)) err = 1e10;
         if (err > 1) {
@@ -290,7 +306,12 @@ static inline int mk_bdf_step(mk_odefn f, mk_odejac jac, void *ctx, int n, int o
         double big = 0;
         for (int i = 0; i < n; i++) {
             Y[i] += r[i];
-            const double q = fabs(r[i]) / (c->atol + c->rtol * fabs(Y[i]));
+            const double bnd = c->atol + c->rtol * fabs(Y[i]);
+#if defined(MK_MUTATE) && MK_MUTATE == 451
+            const double q = fabs(r[i]) / bnd; /* planted fault 451: no change over a zero bound read as NaN */
+#else
+            const double q = r[i] == 0 && bnd == 0 ? 0 : fabs(r[i]) / bnd; /* no change within a zero bound passes (atol 0, a zero component) */
+#endif
             if (q > big || q != q) big = q; /* a NaN in any component fails the step (fmax would drop it) */
         }
         c->iters++;
