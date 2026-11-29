@@ -15,9 +15,10 @@ against, triangle-mesh geometry (BVH queries, a fast winding number for inside t
 meshes, signed distance grids, surface nets, a triangle order for the vertex cache, plane cuts into closed pieces),
 shortest paths and geodesic distances over meshes (Dijkstra, fast marching), shortest paths for a walker on an
 occupancy grid (A*, a clearance margin, waypoints by line of sight), rigid and similarity registration of point sets
-(Horn's quaternion fit, ICP), and the convex hull of points in the plane on an exact orientation test. It needs only
-libc and libm. Built with `-fopenmp`, its hot loops run on OpenMP threads; without it they run serially and give the
-same results. This is version 1.20.1 (`MK_VERSION` in `include/mk_version.h`).
+(Horn's quaternion fit, ICP), and the convex hull of points in the plane on an exact orientation test.
+
+It needs only libc and libm. Built with `-fopenmp`, its hot loops run on OpenMP threads; without it they run serially
+and give the same results. This is version 1.20.1 (`MK_VERSION` in `include/mk_version.h`).
 
 ## Using it
 
