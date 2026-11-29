@@ -1,6 +1,7 @@
 /* mk_sdf on known meshes: a sphere and a torus against their analytic distance (near the surface and far from it), the
    sign at every node of three nested shells, a random closed mesh against brute force, an open mesh (the winding number
-   takes the odd rows), two overlapping spheres with and without MK_SDF_FILL, the refusals. */
+   takes the odd rows), two overlapping spheres with and without MK_SDF_FILL, the refusals; mk_sdf_vox_box against
+   mk_sdf_mesh_box's signs, and where they part at the edge of float's range. */
 #include "../include/mk_sdf.h"
 #include "t.h"
 #include <stdlib.h>
@@ -26,13 +27,14 @@ static int mid(msh *m, int a, int b, int *key, int *val, int nk)
     key[2 * h] = lo, key[2 * h + 1] = hi;
     return val[h] = addv(m, x / l, y / l, z / l);
 }
-/* a unit icosphere, outward */
+/* a unit icosphere, outward, in place of what m held */
 static void icosphere(msh *m, int sub)
 {
     const double p = (1 + sqrt(5.0)) / 2, s = sqrt(1 + p * p);
     const double v[12][3] = {{-1, p, 0}, {1, p, 0}, {-1, -p, 0}, {1, -p, 0}, {0, -1, p}, {0, 1, p}, {0, -1, -p}, {0, 1, -p}, {p, 0, -1}, {p, 0, 1}, {-p, 0, -1}, {-p, 0, 1}};
     static const int f[60] = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
                               3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    free(m->V), free(m->T);
     memset(m, 0, sizeof *m);
     for (int i = 0; i < 12; i++) addv(m, v[i][0] / s, v[i][1] / s, v[i][2] / s);
     m->T = malloc(sizeof(int) * 60), m->nt = 20, memcpy(m->T, f, sizeof f);
@@ -110,9 +112,42 @@ static double sag(const msh *m, exact_fn f)
     return s;
 }
 
+/* the cube [-a, a]^3, outward: vertex v at (+-a, +-a, +-a) by its bits x, y, z */
+static void cube(msh *m, double a)
+{
+    static const int f[36] = {0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6};
+    memset(m, 0, sizeof *m);
+    for (int v = 0; v < 8; v++) addv(m, v & 1 ? a : -a, v & 2 ? a : -a, v & 4 ? a : -a);
+    m->T = malloc(sizeof f), m->nt = 12, memcpy(m->T, f, sizeof f);
+}
+/* mk_sdf_vox_box against mk_sdf_mesh_box on one mesh, box and flags (none refused). c: [0] grids, [1] nodes, [2] signs
+   that differ, [3] grids refused or whose nodes or counts differ, then what the grids held: [4] inside, [5] on the mesh
+   (distance 0), [6] near nodes, [7] odd rows, [8] rows re-cast */
+static void vox_cmp(const msh *m, double h, const double box[6], int flags, long c[9])
+{
+    mk_sdf g;
+    mk_sdf_vox v;
+    const int r1 = mk_sdf_mesh_box(m->V, m->nv, m->T, m->nt, h, box, flags, &g), r2 = mk_sdf_vox_box(m->V, m->nv, m->T, m->nt, h, box, flags, &v);
+    c[0]++;
+    if (r1 || r2) {
+        c[3]++;
+        if (!r1) mk_sdf_free(&g);
+        if (!r2) mk_sdf_vox_free(&v);
+        return;
+    }
+    int same = g.h == v.h && g.odd_rows == v.odd_rows && g.reray == v.reray && g.near == v.near;
+    for (int a = 0; a < 3; a++) same &= g.n[a] == v.n[a] && g.lo[a] == v.lo[a] && g.in[a] == v.in[a] && g.in[3 + a] == v.in[3 + a];
+    if (same) {
+        const size_t N = (size_t)g.n[0] * (size_t)g.n[1] * (size_t)g.n[2];
+        for (size_t i = 0; i < N; i++) c[1]++, c[2] += v.s[i] != (g.d[i] < 0), c[4] += g.d[i] < 0, c[5] += g.d[i] == 0;
+    } else c[3]++;
+    c[6] += g.near, c[7] += g.odd_rows, c[8] += g.reray;
+    mk_sdf_free(&g), mk_sdf_vox_free(&v);
+}
+
 int main(void)
 {
-    msh u;
+    msh u = {0};
     icosphere(&u, 5);
     { /* the unit sphere (20480 faces) and a torus R 0.6 r 0.25 (65536 faces): the analytic distance, which the faces
          miss by their sag; the fast sweeps (Batty, SDFGen, 2007) within 0.1 h of it beyond the band, MK_SDF_EXACT
@@ -275,7 +310,8 @@ int main(void)
         mk_sdf_mesh(u.V, u.nv, u.T, u.nt, 0.05, 0.3, 0, &g);
         double e = 0;
         for (int r = 0; r < 200; r++) {
-            const double p[3] = {1.2 * t_rand(), 1.2 * t_rand(), 1.2 * t_rand()};
+            const double e0 = t_rand(), e1 = t_rand(), e2 = t_rand();
+            const double p[3] = {1.2 * e0, 1.2 * e1, 1.2 * e2};
             e = fmax(e, fabs(mk_sdf_sample(&g, p) - sd_unit(p)));
         }
         CHECK(e < 0.02, "trilinear samples at 200 points against the sphere's distance: largest error %.2e (h 0.05)", e);
@@ -372,6 +408,124 @@ int main(void)
         mk_sdf g = {.n = {2, 2, 2}, .h = 1, .d = d8};
         const double a = mk_sdf_sample(&g, (double[3]){NAN, 0, 0}), b = mk_sdf_sample(&g, (double[3]){0, 0, NAN}), c = mk_sdf_sample(&g, (double[3]){INFINITY, 0, 0});
         CHECK(isnan(a) && isnan(b) && c == 2, "sampling at a NaN coordinate gives NaN (%g, %g); +inf still clamps to the box (%g)", a, b, c);
+    }
+    { /* mk_sdf_vox_box: mk_sdf_mesh_box's signs at every node, and its counts, without the distances. Closed meshes (a
+         cube with its corners on nodes, and one with its faces 3e-5 h inside the nodes' planes, a sphere, a torus,
+         shells one inside another with the middle one inward), open ones (a sphere with a face missing, one triangle),
+         a region covered twice, a prism with nodes 2.1e-6 inside its faces; whole boxes, boxes across the surface, off
+         it and away from it; plain, on the lattice, and with MK_SDF_EXACT. */
+        long c[9] = {0};
+        const double hc = 1.0 / 16, bc[6] = {-0.75, -0.75, -0.75, 0.75, 0.75, 0.75}, c0[3] = {0, 0, 0};
+        msh m = {0};
+        cube(&m, 0.5);
+        vox_cmp(&m, hc, bc, 0, c), vox_cmp(&m, hc, bc, MK_SDF_LATTICE, c), vox_cmp(&m, hc, bc, MK_SDF_LATTICE | MK_SDF_EXACT, c);
+        free(m.V), free(m.T);
+        cube(&m, 0.5 - 3e-5 * hc);
+        vox_cmp(&m, hc, bc, 0, c), vox_cmp(&m, hc, bc, MK_SDF_LATTICE, c);
+        free(m.V), free(m.T);
+        u = (msh){0}; /* freed above */
+        icosphere(&u, 3);
+        const double whole[6] = {-1.3, -1.25, -1.2, 1.2, 1.25, 1.3}, across[6] = {0.32, -0.41, -0.26, 1.33, 0.37, 0.52}, off[6] = {1.08, -0.21, -0.19, 1.4, 0.22, 0.23},
+                     away[6] = {2, 2, 2, 2.5, 2.6, 2.7};
+        vox_cmp(&u, 0.05, whole, 0, c), vox_cmp(&u, 0.05, whole, MK_SDF_LATTICE, c), vox_cmp(&u, 0.05, whole, MK_SDF_EXACT, c);
+        vox_cmp(&u, 0.05, across, MK_SDF_LATTICE, c), vox_cmp(&u, 0.05, off, MK_SDF_LATTICE, c), vox_cmp(&u, 0.05, away, 0, c);
+        torus(&m, 0.6, 0.25, 64, 32);
+        const double tb[6] = {-0.9, -0.9, -0.3, 0.9, 0.9, 0.3};
+        vox_cmp(&m, 0.03, tb, 0, c), vox_cmp(&m, 0.03, tb, MK_SDF_LATTICE, c);
+        free(m.V), free(m.T);
+        memset(&m, 0, sizeof m);
+        add_sphere(&m, &u, 1, c0, 0), add_sphere(&m, &u, 0.5, c0, 1), add_sphere(&m, &u, 0.25, c0, 0);
+        vox_cmp(&m, 0.04, whole, MK_SDF_LATTICE, c);
+        free(m.V), free(m.T);
+        memset(&m, 0, sizeof m);
+        add_sphere(&m, &u, 1, c0, 0), add_sphere(&m, &u, 0.4, c0, 0);
+        vox_cmp(&m, 0.04, whole, 0, c);
+        free(m.V), free(m.T);
+        memset(&m, 0, sizeof m);
+        add_sphere(&m, &u, 1, c0, 0);
+        int far = 0; /* the face that faces +x most, removed */
+        for (int t = 1; t < m.nt; t++) if (m.V[3 * m.T[3 * t]] + m.V[3 * m.T[3 * t + 1]] + m.V[3 * m.T[3 * t + 2]] > m.V[3 * m.T[3 * far]] + m.V[3 * m.T[3 * far + 1]] + m.V[3 * m.T[3 * far + 2]]) far = t;
+        memmove(m.T + 3 * far, m.T + 3 * far + 3, sizeof(int) * 3 * (size_t)(m.nt - far - 1)), m.nt--;
+        vox_cmp(&m, 0.04, whole, 0, c), vox_cmp(&m, 0.04, across, MK_SDF_LATTICE, c);
+        free(m.V), free(m.T);
+        const double r = 0.5 + 1e-6;
+        double PV[24] = {r, 0, -1, 0, r, -1, -r, 0, -1, 0, -r, -1, r, 0, 1, 0, r, 1, -r, 0, 1, 0, -r, 1};
+        int PT[36] = {0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7, 0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7};
+        const msh prism = {PV, 8, 8, PT, 12};
+        const double pb[6] = {-r - 0.2, -r - 0.2, -1.2, r + 0.2, r + 0.2, 1.2};
+        vox_cmp(&prism, 0.1, pb, 0, c);
+        double TV[9] = {0.5, 0, 0, 1, 0.5, 1, 0.25, 1, 1};
+        int TT[3] = {0, 1, 2};
+        const msh tri = {TV, 3, 3, TT, 1};
+        const double trb[6] = {-0.5, -0.5, -0.5, 1.5, 1.5, 1.5};
+        vox_cmp(&tri, 0.25 / 3, trb, 0, c);
+        CHECK(c[2] == 0 && c[3] == 0 && c[4] > 0 && c[5] > 0 && c[6] > 0 && c[7] > 0 && c[8] > 0,
+              "mk_sdf_vox_box against mk_sdf_mesh_box on %ld grids of 9 meshes, %ld nodes: %ld signs differ, %ld grids' counts or nodes differ (inside %ld, on the mesh %ld, near %ld, odd rows %ld, rows re-cast %ld)",
+              c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
+        mk_sdf_vox z;
+        int k = 0, nr = 0;
+        const double bad1[6] = {1, 0, 0, 0, 1, 1}, bad2[6] = {0, 0, 0, NAN, 1, 1};
+        const int badT[3] = {0, 1, 9};
+#define REF(call) (memset(&z, 0x5a, sizeof z), k++, nr += (call) == -1 && z.s == NULL && z.n[0] == 0 && z.near == 0)
+        REF(mk_sdf_vox_box(u.V, u.nv, u.T, u.nt, 0.05, across, MK_SDF_FILL, &z));
+        REF(mk_sdf_vox_box(u.V, u.nv, u.T, u.nt, 0.05, bad1, 0, &z));
+        REF(mk_sdf_vox_box(u.V, u.nv, u.T, u.nt, 0.05, bad2, 0, &z));
+        REF(mk_sdf_vox_box(u.V, u.nv, u.T, u.nt, 0.05, NULL, 0, &z));
+        REF(mk_sdf_vox_box(u.V, u.nv, u.T, u.nt, 0, across, 0, &z));
+        REF(mk_sdf_vox_box(u.V, 3, badT, 1, 0.05, across, 0, &z));
+        REF(mk_sdf_vox_box(u.V, u.nv, u.T, u.nt, 1e-9, whole, 0, &z));
+#undef REF
+        CHECK(nr == k, "mk_sdf_vox_box refuses %d of %d, the grid left empty: MK_SDF_FILL, hi below lo, a NaN corner, no box, h 0, an index out of range, too many nodes", nr, k);
+        free(u.V), free(u.T);
+    }
+    { /* the edge of float's range: a cube 4 h across, nodes 1.1e-3 h inside its faces (just past the near nodes' 1e-3 h).
+         At h 2^-140 and above mk_sdf_vox_box is mk_sdf_mesh_box's d < 0 at every node; at 2^-141 those nodes' distances,
+         under 2^-150, are float zero there (-0 inside) and the two differ there alone, this call reading the cube's
+         inside */
+        static const double cv[24] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
+        static const int ct[36] = {0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7};
+        long diff[3] = {0}, negz[3] = {0}, wrongin[3] = {0}, n = 0;
+        const int ex[3] = {-138, -140, -141};
+        for (int q = 0; q < 3; q++) {
+            const double h = ldexp(1, ex[q]), s = 4 * h, o = (-0.25 + 2.75e-4) * s, box[6] = {o, o, o, (1.25 + 2.75e-4) * s, (1.25 + 2.75e-4) * s, (1.25 + 2.75e-4) * s};
+            double v[24];
+            for (int j = 0; j < 24; j++) v[j] = cv[j] * s;
+            mk_sdf_vox z;
+            mk_sdf g;
+            if (mk_sdf_vox_box(v, 8, ct, 12, h, box, 0, &z) || mk_sdf_mesh_box(v, 8, ct, 12, h, box, 0, &g)) { diff[q] = -1; continue; }
+            for (int k = 0, id = 0; k < z.n[2]; k++)
+                for (int j = 0; j < z.n[1]; j++)
+                    for (int i = 0; i < z.n[0]; i++, id++) {
+                        const double p[3] = {z.lo[0] + i * h, z.lo[1] + j * h, z.lo[2] + k * h};
+                        const int in = p[0] > 0 && p[0] < s && p[1] > 0 && p[1] < s && p[2] > 0 && p[2] < s;
+                        if (z.s[id] != (g.d[id] < 0)) diff[q]++, negz[q] += g.d[id] == 0 && signbit(g.d[id]) && z.s[id] == 1 && in;
+                        wrongin[q] += z.s[id] != in, n++;
+                    }
+            mk_sdf_vox_free(&z), mk_sdf_free(&g);
+        }
+        CHECK(diff[0] == 0 && diff[1] == 0 && diff[2] > 0 && negz[2] == diff[2] && wrongin[0] + wrongin[1] + wrongin[2] == 0,
+              "a cube 4 h across, nodes 1.1e-3 h inside its faces: at h 2^-138 and 2^-140 every node mk_sdf_mesh_box's d < 0 (%ld, %ld differ); at 2^-141 %ld differ, each -0 there and inside here, as the cube (%ld nodes, %ld unlike the cube)",
+              diff[0], diff[1], diff[2], n, wrongin[0] + wrongin[1] + wrongin[2]);
+    }
+    { /* far from 0: a small closed sphere (20 vertices, 36 faces) about 2^48.5 h from node 0, h about 1.37, its box 1.5
+         radii round it. Within 2^49 h every node is mk_sdf_mesh_box's d < 0, the nodes off the mesh at computed distance
+         0 (-0 inside) included */
+        static const double fv[60] = {-0x1.f268700b0d6d2p+48, 0x1.a356002e54c4ap+47, 0x1.0189b59f588e3p+48, -0x1.f268700b0d681p+48, 0x1.a356002e54c4ap+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d694p+48, 0x1.a356002e54cb3p+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d6c4p+48, 0x1.a356002e54cecp+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d6fbp+48, 0x1.a356002e54cd8p+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d71fp+48, 0x1.a356002e54c82p+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d71fp+48, 0x1.a356002e54c12p+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d6fbp+48, 0x1.a356002e54bbdp+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d6c4p+48, 0x1.a356002e54baap+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d693p+48, 0x1.a356002e54be1p+47, 0x1.0189b59f588b4p+48, -0x1.f268700b0d68p+48, 0x1.a356002e54c4ap+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d694p+48, 0x1.a356002e54cb3p+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d6c4p+48, 0x1.a356002e54ceap+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d6fbp+48, 0x1.a356002e54cd8p+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d71ep+48, 0x1.a356002e54c82p+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d71fp+48, 0x1.a356002e54c12p+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d6fbp+48, 0x1.a356002e54bbcp+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d6c4p+48, 0x1.a356002e54ba9p+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d694p+48, 0x1.a356002e54be2p+47, 0x1.0189b59f58856p+48, -0x1.f268700b0d6d2p+48, 0x1.a356002e54c4ap+47, 0x1.0189b59f58827p+48};
+        static const int ft[108] = {0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7, 0, 7, 8, 0, 8, 9, 0, 9, 1, 1, 10, 11, 1, 11, 2, 2, 11, 12, 2, 12, 3, 3, 12, 13, 3, 13, 4, 4, 13, 14, 4, 14, 5, 5, 14, 15, 5, 15, 6, 6, 15, 16, 6, 16, 7, 7, 16, 17, 7, 17, 8, 8, 17, 18, 8, 18, 9, 9, 18, 10, 9, 10, 1, 19, 11, 10, 19, 12, 11, 19, 13, 12, 19, 14, 13, 19, 15, 14, 19, 16, 15, 19, 17, 16, 19, 18, 17, 19, 10, 18};
+        const double fh = 0x1.5d07f28127ff4p+0, fb[6] = {-0x1.f268700b0d75fp+48, 0x1.a356002e54b2fp+47, 0x1.0189b59f587f8p+48, -0x1.f268700b0d645p+48, 0x1.a356002e54d65p+47, 0x1.0189b59f58912p+48};
+        mk_sdf g;
+        mk_sdf_vox z;
+        long diff = -1, negz = 0, n = 0;
+        if (!mk_sdf_mesh_box(fv, 20, ft, 36, fh, fb, 0, &g)) {
+            if (!mk_sdf_vox_box(fv, 20, ft, 36, fh, fb, 0, &z)) {
+                const size_t N = (size_t)g.n[0] * (size_t)g.n[1] * (size_t)g.n[2];
+                diff = 0;
+                for (size_t i = 0; i < N; i++) diff += z.s[i] != (g.d[i] < 0), negz += g.d[i] == 0 && signbit(g.d[i]), n++;
+                mk_sdf_vox_free(&z);
+            }
+            mk_sdf_free(&g);
+        }
+        CHECK(diff == 0, "a sphere of 36 faces about 2^48.5 h from 0: mk_sdf_vox_box is mk_sdf_mesh_box's d < 0 at all %ld nodes (%ld differ; %ld at -0)", n, diff, negz);
     }
     return wrong;
 }

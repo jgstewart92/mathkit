@@ -76,7 +76,8 @@ int main(void)
     const mk_vp P = {{n, n, n}, {0, 0, 0}, {h, h, h}, {0, 0, 0}, {a[0], a[1], a[2]}};
     double dmax = 0, umax = 0;
     for (int r = 0; r < 200; r++) {
-        const double x[3] = {0.5 + 0.35 * t_rand(), 0.5 + 0.35 * t_rand(), 0.5 + 0.35 * t_rand()};
+        const double w0 = t_rand(), w1 = t_rand(), w2 = t_rand();
+        const double x[3] = {0.5 + 0.35 * w0, 0.5 + 0.35 * w1, 0.5 + 0.35 * w2};
         double u[3];
         mk_vp_vel(&P, x, u);
         umax = fmax(umax, sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2])), dmax = fmax(dmax, fabs(mk_vp_div(&P, x, 1e-5)));
@@ -92,7 +93,8 @@ int main(void)
     CHECK(fabs(v1 - v0) / v0 < 2e-5, "ball volume %.6f -> %.6f (%.2e relative; bar 2e-5, the %d-face polyhedron's own error)", v0, v1, (v1 - v0) / v0, m.nt);
     double jmin = 1e9, jmax = -1e9;
     for (int r = 0; r < 60; r++) {
-        const double x[3] = {0.5 + 0.25 * t_rand(), 0.5 + 0.25 * t_rand(), 0.5 + 0.25 * t_rand()};
+        const double w0 = t_rand(), w1 = t_rand(), w2 = t_rand();
+        const double x[3] = {0.5 + 0.25 * w0, 0.5 + 0.25 * w1, 0.5 + 0.25 * w2};
         const double J = mk_vp_jacdet(&P, x, 1.0, 40, 1e-4);
         jmin = fmin(jmin, J), jmax = fmax(jmax, J);
     }

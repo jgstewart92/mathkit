@@ -59,7 +59,7 @@ static int fftm_bound(int n, int direct, double r[2][2])
     long *ks = malloc(sizeof *ks * (size_t)nk);
     long double *Xr = malloc(sizeof *Xr * (size_t)nk), *Xi = malloc(sizeof *Xi * (size_t)nk);
     for (long q = 0; q < nk; q++) ks[q] = n <= 8192 ? q : q == 0 ? 0 : q == 1 ? 1 : q == 2 ? n - 1 : (long)((t_rand() + 1) / 2 * n) % n;
-    for (int j = 0; j < n; j++) x[j] = CMPLX(t_rand(), t_rand());
+    for (int j = 0; j < n; j++) { const double vr = t_rand(), vi = t_rand(); x[j] = CMPLX(vr, vi); }
     const double b = DBL_EPSILON * (log2((double)n) + 4);
     for (int d = 0; d < 2; d++) {
         memcpy(y, x, sizeof *x * (size_t)n);
@@ -109,7 +109,7 @@ int main(void)
     mk_fft_plan(&q, n);
     double complex *x = malloc(sizeof *x * n), *y = malloc(sizeof *y * n);
     double ex = 0, eX = 0;
-    for (int j = 0; j < n; j++) x[j] = CMPLX(t_rand(), t_rand()), ex += creal(x[j] * conj(x[j]));
+    for (int j = 0; j < n; j++) { const double vr = t_rand(), vi = t_rand(); x[j] = CMPLX(vr, vi), ex += creal(x[j] * conj(x[j])); }
     memcpy(y, x, sizeof *x * n);
     mk_fft_c(&q, y, 0);
     for (int j = 0; j < n; j++) eX += creal(y[j] * conj(y[j]));
@@ -124,7 +124,7 @@ int main(void)
     mk_fft_plan(&pm, M);
     double complex u[M], U[M], V[M];
     double re[M], im[M];
-    for (int j = 0; j < M; j++) u[j] = CMPLX(t_rand(), t_rand()), re[j] = creal(u[j]), im[j] = cimag(u[j]);
+    for (int j = 0; j < M; j++) { const double vr = t_rand(), vi = t_rand(); u[j] = CMPLX(vr, vi), re[j] = creal(u[j]), im[j] = cimag(u[j]); }
     dft(u, U, M, 0);
     memcpy(V, u, sizeof u);
     mk_fft_c(&pm, V, 0);
@@ -137,7 +137,7 @@ int main(void)
     enum { N1 = 8, N2 = 4, N3 = 2 };
     double r2[N1 * N2], i2[N1 * N2];
     double complex g[N1 * N2], G[N1 * N2];
-    for (int j = 0; j < N1 * N2; j++) g[j] = CMPLX(t_rand(), t_rand()), r2[j] = creal(g[j]), i2[j] = cimag(g[j]);
+    for (int j = 0; j < N1 * N2; j++) { const double vr = t_rand(), vi = t_rand(); g[j] = CMPLX(vr, vi), r2[j] = creal(g[j]), i2[j] = cimag(g[j]); }
     for (int k2 = 0; k2 < N2; k2++)
         for (int k1 = 0; k1 < N1; k1++) {
             double complex s = 0;
@@ -154,7 +154,7 @@ int main(void)
     CHECK(e2 < 1e-12, "2-D 8 x 4 against a direct DFT (worst %.2g)", e2);
 
     double complex h[N1 * N2 * N3], H[N1 * N2 * N3];
-    for (int j = 0; j < N1 * N2 * N3; j++) h[j] = CMPLX(t_rand(), t_rand());
+    for (int j = 0; j < N1 * N2 * N3; j++) { const double vr = t_rand(), vi = t_rand(); h[j] = CMPLX(vr, vi); }
     for (int k3 = 0; k3 < N3; k3++)
         for (int k2 = 0; k2 < N2; k2++)
             for (int k1 = 0; k1 < N1; k1++) {
@@ -256,7 +256,7 @@ int main(void)
         mk_fftm pl;
         enum { NB = 3840 };
         double complex *xa = malloc(sizeof *xa * NB), *xb = malloc(sizeof *xb * NB), *w = malloc(sizeof *w * NB);
-        for (int j = 0; j < NB; j++) xa[j] = xb[j] = CMPLX(t_rand(), t_rand());
+        for (int j = 0; j < NB; j++) { const double vr = t_rand(), vi = t_rand(); xa[j] = xb[j] = CMPLX(vr, vi); }
         double rt3 = INFINITY;
         if (!mk_fftm_plan(&pl, NB)) {
             mk_fftm_c(&pl, xb, w, 0), mk_fftm_c(&pl, xb, w, 1), rt3 = 0;
@@ -267,7 +267,7 @@ int main(void)
         mk_fft p2;
         double e2p = INFINITY;
         if (!mk_fftm_plan(&pl, 1024) && !mk_fft_plan(&p2, 1024)) {
-            for (int j = 0; j < 1024; j++) xa[j] = xb[j] = CMPLX(t_rand(), t_rand());
+            for (int j = 0; j < 1024; j++) { const double vr = t_rand(), vi = t_rand(); xa[j] = xb[j] = CMPLX(vr, vi); }
             mk_fftm_c(&pl, xa, w, 0), mk_fft_c(&p2, xb, 0), e2p = 0;
             for (int j = 0; j < 1024; j++) e2p = fmax(e2p, cabs(xa[j] - xb[j]));
             mk_fft_free(&p2);

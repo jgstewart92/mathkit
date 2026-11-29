@@ -98,7 +98,10 @@ int main(void)
         long miss_f = 0, miss_c = 0;
         for (int k = 0; k < 200000; k++) {
             double z[3], Jf[9], Jc[9];
-            for (int j = 0; j < 3; j++) z[j] = copysign(pow(10, 40 * t_rand()) * (1.5 + t_rand()), t_rand());
+            for (int j = 0; j < 3; j++) {
+                const double re = t_rand(), rm = t_rand(), rs = t_rand();
+                z[j] = copysign(pow(10, 40 * re) * (1.5 + rm), rs);
+            }
             mk_jac_fwd(ident, NULL, 3, 3, z, NULL, Jf, NULL, work), mk_jac_cen(ident, NULL, 3, 3, z, Jc, NULL, work);
             for (int q = 0; q < 9; q++) miss_f += Jf[q] != (q % 4 == 0 ? 1 : 0), miss_c += Jc[q] != (q % 4 == 0 ? 1 : 0);
         }

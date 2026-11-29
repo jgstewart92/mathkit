@@ -1,7 +1,7 @@
 /* mathkit: small dense linear algebra, row-major double a[i * n + j]. LU with partial pivoting, Cholesky, Householder
    least squares that survives rank deficiency, symmetric decomposition by Jacobi rotations (values ascending, vectors
-   in columns), a tridiagonal (Thomas) solve and 3x3 fast paths. Every solver returns -1 rather than divide by a
-   vanishing or NaN pivot. Header only, C23. */
+   in columns), a tridiagonal (Thomas) solve, also factored once for several right-hand sides, and 3x3 fast paths.
+   Every solver returns -1 rather than divide by a vanishing or NaN pivot. Header only, C23. */
 #ifndef MK_LINALG_H
 #define MK_LINALG_H
 #include <limits.h>
@@ -226,8 +226,9 @@ static inline int mk_sym_jacobi(double *a, int n, double *vectors, double *value
 
 /* Tridiagonal solve (Thomas): a[i] x[i-1] + b[i] x[i] + c[i] x[i+1] = d[i] for i = 0..n-1 (a[0] and c[n-1] are not
    read). No pivoting; b and d are overwritten (b with the pivots) and x may be d. 0, or -1 for n < 1, a pivot that is
-   NaN, zero or under 2^-52 of its row's |a| + |b| + |c| (singular to rounding, or the system needs pivoting: use
-   mk_lu), or an answer that is not finite. Diagonally dominant systems, as heat columns give, need no pivoting. */
+   NaN or at most 2^-52 of its row's |a| + |b| + |c| in size, zero included (singular to rounding, or the system needs
+   pivoting: use mk_lu), or an answer that is not finite. Diagonally dominant systems, as heat columns give, need no
+   pivoting. */
 static inline int mk_tridiag(int n, const double *a, double *b, const double *c, double *d, double *x)
 {
     if (n < 1) return -1;
@@ -253,6 +254,61 @@ static inline int mk_tridiag(int n, const double *a, double *b, const double *c,
         x[i] = (d[i] - c[i] * x[i + 1]) / b[i];
         ok &= isfinite(x[i]) != 0;
     }
+    return ok ? 0 : -1;
+}
+
+/* mk_tridiag factored once for several right-hand sides, a, b and c kept: lu takes 2 n doubles (the pivots, then the
+   multipliers). 0, or -1 as mk_tridiag refuses (n < 1, or a pivot NaN or at most 2^-52 of its row's |a| + |b| + |c|
+   in size, zero included). */
+static inline int mk_tridiag_lu(int n, const double *a, const double *b, const double *c, double *lu)
+{
+    if (n < 1) return -1;
+    double *p = lu, *f = lu + n;
+    p[0] = b[0], f[0] = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 841
+#define MK_TRIDIAG_SMALL_(p, row) (!((p) != 0) || !isfinite(row)) /* planted fault 841: only an exact zero refused */
+#else
+#define MK_TRIDIAG_SMALL_(p, row) (!(fabs(p) > 0x1p-52 * (row)))
+#endif
+    if (MK_TRIDIAG_SMALL_(p[0], fabs(b[0]) + (n > 1 ? fabs(c[0]) : 0))) return -1;
+    for (int i = 1; i < n; i++) {
+        const double row = fabs(a[i]) + fabs(b[i]) + (i + 1 < n ? fabs(c[i]) : 0);
+#if defined(MK_MUTATE) && MK_MUTATE == 840
+        f[i] = a[i] / b[i - 1]; /* planted fault 840: the multiplier from b, not from the pivot */
+#else
+        f[i] = a[i] / p[i - 1];
+#endif
+        p[i] = b[i] - f[i] * c[i - 1];
+        if (MK_TRIDIAG_SMALL_(p[i], row)) return -1;
+    }
+#undef MK_TRIDIAG_SMALL_
+    return 0;
+}
+
+/* One right-hand side d with mk_tridiag_lu's lu and the same c, overwritten with the answer, mk_tridiag's bit for bit.
+   0, or -1 for n < 1 or an answer that is not finite. */
+static inline int mk_tridiag_lu_solve(int n, const double *c, const double *lu, double *d)
+{
+    if (n < 1) return -1;
+    const double *p = lu, *f = lu + n;
+#if defined(MK_MUTATE) && MK_MUTATE == 842
+    for (int i = 1; i < n - 1; i++) d[i] -= f[i] * d[i - 1]; /* planted fault 842: the last row not eliminated */
+#else
+    for (int i = 1; i < n; i++) d[i] -= f[i] * d[i - 1];
+#endif
+    d[n - 1] = d[n - 1] / p[n - 1];
+    int ok = isfinite(d[n - 1]);
+    for (int i = n - 2; i >= 0; i--) {
+#if defined(MK_MUTATE) && MK_MUTATE == 843
+        d[i] = (d[i] - c[i + 1] * d[i + 1]) / p[i]; /* planted fault 843: the next row's c */
+#else
+        d[i] = (d[i] - c[i] * d[i + 1]) / p[i];
+#endif
+        ok &= isfinite(d[i]) != 0;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 844
+    ok = 1; /* planted fault 844: an answer that is not finite taken */
+#endif
     return ok ? 0 : -1;
 }
 

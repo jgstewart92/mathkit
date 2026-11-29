@@ -1,12 +1,16 @@
 /* mk_corr.h: covariance and Pearson's r against long-double two-pass sums, offsets of 1e8 and 1e12, and scaling by
    2^600; ranks and Spearman's rho with ties; the least-squares line on hand-worked data, with weights, and the p-column
    form against (X^T X)^-1 in long double; Theil-Sen against every slope sorted, with outliers and Sen's interval; the
-   weighted Welford sums against mk_welford and repeated data; histogram bins against their edges; every refusal. */
+   weighted Welford sums against mk_welford and repeated data; histogram bins against their edges; Theil-Sen's slope on
+   the caller's work, in double and float, against mk_theil_sen and against the subset's pairs found by a filter and
+   sorted stably, with ties, -0 and +0, values across the whole range of doubles, the work counted and the time a
+   call; every refusal. */
 #include "../include/mk_corr.h"
 #include "t.h"
 #include <float.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 static long double ref_cov(const double *x, const double *y, long n, long double *sxx, long double *syy)
 {
@@ -20,6 +24,106 @@ static long double ref_cov(const double *x, const double *y, long n, long double
 }
 static int cmpd(const void *p, const void *q) { double a = *(const double *)p, b = *(const double *)q; return (a > b) - (a < b); }
 static int same_bits(double a, double b) { return memcmp(&a, &b, sizeof a) == 0; }
+static int same_bitsf(float a, float b) { return memcmp(&a, &b, sizeof a) == 0; }
+
+/* Theil-Sen on the caller's work: the references. The subset's pairs found by a filter over every pair i < j (j - i at
+   least s, j - i - s a multiple of st), taken when |x[j] - x[i]| > dxmin, the first cap of them (0: all): their slopes
+   in that order into out; the count. */
+static long ts_ref(const double *x, const double *y, long n, long s, long st, long cap, double dxmin, double *out)
+{
+    long N = 0;
+    if (s < 1) s = 1;
+    for (long i = 0; i < n; i++)
+        for (long j = i + 1; j < n; j++) {
+            if (j - i < s || (j - i - s) % st) continue;
+            const double dx = x[j] - x[i];
+            if (!(fabs(dx) > dxmin)) continue;
+            if (cap && N == cap) return N;
+            out[N++] = (y[j] - y[i]) / dx;
+        }
+    return N;
+}
+static long ts_reff(const float *x, const float *y, long n, long s, long st, long cap, float dxmin, float *out)
+{
+    long N = 0;
+    if (s < 1) s = 1;
+    for (long i = 0; i < n; i++)
+        for (long j = i + 1; j < n; j++) {
+            if (j - i < s || (j - i - s) % st) continue;
+            const float dx = x[j] - x[i];
+            if (!(fabsf(dx) > dxmin)) continue;
+            if (cap && N == cap) return N;
+            out[N++] = (y[j] - y[i]) / dx;
+        }
+    return N;
+}
+/* the subset's pairs, whatever the data */
+static long ts_count(long n, long s, long st)
+{
+    long c = 0;
+    if (s < 1) s = 1;
+    for (long i = 0; i < n; i++)
+        for (long j = i + 1; j < n; j++) c += j - i >= s && (j - i - s) % st == 0;
+    return c;
+}
+/* a stable insertion sort; the middle median (mean of the two middle values for an even count, halves first where
+   the sum overflows) and the element n / 2 of the sorted values */
+static void isort(double *a, long n)
+{
+    for (long i = 1; i < n; i++) {
+        const double v = a[i];
+        long j = i - 1;
+        for (; j >= 0 && a[j] > v; j--) a[j + 1] = a[j];
+        a[j + 1] = v;
+    }
+}
+static void isortf(float *a, long n)
+{
+    for (long i = 1; i < n; i++) {
+        const float v = a[i];
+        long j = i - 1;
+        for (; j >= 0 && a[j] > v; j--) a[j + 1] = a[j];
+        a[j + 1] = v;
+    }
+}
+static double ts_mid(double *a, long n)
+{
+    isort(a, n);
+    if (n % 2) return a[n / 2];
+    const double m = 0.5 * (a[n / 2 - 1] + a[n / 2]);
+    return isfinite(m) ? m : 0.5 * a[n / 2 - 1] + 0.5 * a[n / 2];
+}
+static float ts_midf(float *a, long n)
+{
+    isortf(a, n);
+    if (n % 2) return a[n / 2];
+    const float m = 0.5f * (a[n / 2 - 1] + a[n / 2]);
+    return isfinite(m) ? m : 0.5f * a[n / 2 - 1] + 0.5f * a[n / 2];
+}
+static double ts_up(double *a, long n) { isort(a, n); return a[n / 2]; }
+static float ts_upf(float *a, long n) { isortf(a, n); return a[n / 2]; }
+static double u01(void) { return 0.5 * (t_rand() + 1); }
+/* m frames 1/120 apart (each step within 10 % of it) from t0, y rising at rate with uniform noise, outliers of +0.05 at
+   pout; each time stamped twice at ptt (the previous frame's), each value held from the frame before at pty */
+static void ts_frames(float *t, float *y, int m, double t0, double rate, double noise, double pout, double ptt, double pty)
+{
+    double tt = t0;
+    for (int k = 0; k < m; k++) {
+        if (k) tt += (1 + 0.1 * t_rand()) / 120;
+        t[k] = k && u01() < ptt ? t[k - 1] : (float)tt;
+        if (k && u01() < pty) y[k] = y[k - 1];
+        else {
+            const double nz = t_rand(), out = u01() < pout ? 0.05 : 0;
+            y[k] = (float)(0.3 + rate * (tt - t0) + noise * nz + out);
+        }
+    }
+}
+static double now_us(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return 1e6 * (double)ts.tv_sec + 1e-3 * (double)ts.tv_nsec;
+}
 
 int main(void)
 {
@@ -369,6 +473,295 @@ int main(void)
         mk_theilfit zi = {0}, zh = {0};
         const int ok = !mk_theil_sen(tx5, ty5, 5, INFINITY, &zi) && !mk_theil_sen(tx5, ty5, 5, 1e30, &zh);
         CHECK(ok && zi.lo == -5 && zi.hi == 6 && zh.lo == -5 && zh.hi == 6, "Theil-Sen with z infinite and 1e30: the least and the largest slope, [%g, %g] and [%g, %g] (-5 and 6)", zi.lo, zi.hi, zh.lo, zh.hi);
+    }
+    /* Theil-Sen's slope on the caller's work, in double and in float */
+    {
+        enum { TN = 300, TW = TN * (TN - 1) / 2 };
+        static double ax[TN], ay[TN], aw[TW], ar[TW];
+        static float fx[TN], fy[TN], fw[TW], fr[TW];
+        /* every pair, the middle median: mk_theil_sen's slope bit for bit, on random data, x with many ties, y with
+           ties, x repeating a few values, data spread over the whole double range (differences past the largest
+           double unscaled), and x times 2^-1000 with y times 2^-1060 (y subnormal) */
+        const long ns_[] = {2, 3, 4, 5, 7, 10, 16, 31, 64, 100, 211, 300};
+        int bad = 0, rows = 0, worked = 1;
+        for (int kind = 0; kind < 6; kind++)
+            for (int a = 0; a < (int)(sizeof ns_ / sizeof *ns_); a++) {
+                const long n = ns_[a];
+                for (long i = 0; i < n; i++) {
+                    ax[i] = kind == 1 ? floor(t_rand() * 8) : kind == 3 ? (double)(i % 5) * 0.75 : t_rand();
+                    ay[i] = kind == 2 ? floor(t_rand() * 4) : 0.5 * ax[i] + t_rand();
+                    if (kind == 4) ax[i] = t_rand() * DBL_MAX, ay[i] = t_rand() * DBL_MAX;
+                    if (kind == 5) ax[i] = ldexp(ax[i], -1000), ay[i] = ldexp(ay[i], -1060);
+                }
+                mk_theilfit f = {0};
+                double b = 7;
+                long np = -1;
+                const int r1 = mk_theil_sen(ax, ay, n, 0, &f), r2 = mk_theil_slope(ax, ay, n, NULL, aw, mk_theil_work(n, NULL), &b, &np);
+                worked &= mk_theil_work(n, NULL) == n * (n - 1) / 2;
+                if (r1 != 0 || !isfinite(f.slope)) { bad += r2 != -1; continue; }
+                rows++;
+                bad += r2 != 0 || !same_bits(b, f.slope) || np != f.pairs;
+            }
+        CHECK(bad == 0 && rows >= 66 && worked, "every pair, the middle median: mk_theil_sen's slope and pairs bit for bit on %d sets (n 2 to 300; random, many equal x, equal y, x repeating, values to the largest double, x times 2^-1000 and y 2^-1060), work n (n - 1) / 2: %d differ", rows, bad);
+        /* subsets in double against the pairs found by a filter, both medians; x unsorted with ties in y, so -0 slopes
+           (+0 over a negative difference) come up for the upper median's zero rule */
+        long sets = 0, zero_sets = 0;
+        bad = 0;
+        for (long n = 2; n <= 70; n += 1 + (n > 20) * 3)
+            for (int sv = 0; sv < 5; sv++)
+                for (long st = 1; st <= 5; st += 1 + (st >= 2)) {
+                    const long sep = sv == 0 ? 0 : sv == 1 ? 1 : sv == 2 ? 2 : sv == 3 ? n / 3 : n - 1;
+                    if ((sep < 1 ? 1 : sep) >= n) continue;
+                    for (int ci = 0; ci < 3; ci++)
+                        for (int dv = 0; dv < 2; dv++) {
+                            const long cap = ci == 0 ? 0 : ci == 1 ? 7 : 50;
+                            const double dxm = dv ? 0.3 : 0;
+                            for (long i = 0; i < n; i++) ax[i] = t_rand() * 2, ay[i] = u01() < 0.3 ? 0.25 : t_rand();
+                            const long N = ts_ref(ax, ay, n, sep, st, cap, dxm, ar);
+                            const long wk = mk_theil_work(n, &(mk_theil_opts){sep, st, cap, dxm, MK_THEIL_MID});
+                            bad += wk != (cap && cap < ts_count(n, sep, st) ? cap : ts_count(n, sep, st));
+                            for (int md = 0; md < 2; md++) {
+                                const mk_theil_opts o = {sep, st, cap, dxm, md ? MK_THEIL_UPPER : MK_THEIL_MID};
+                                double b = 7;
+                                long np = -1;
+                                const int r = mk_theil_slope(ax, ay, n, &o, aw, wk, &b, &np);
+                                sets++;
+                                if (!N) { bad += r != -1 || b != 7 || np != -1; continue; }
+                                memcpy(aw + TW / 2, ar, (size_t)N * sizeof *ar);
+                                const double want = md ? ts_up(aw + TW / 2, N) : ts_mid(aw + TW / 2, N);
+                                zero_sets += md && want == 0;
+                                bad += r != 0 || np != N || (md ? !same_bits(b, want) : b != want);
+                            }
+                        }
+                }
+        CHECK(bad == 0 && sets > 2000 && zero_sets > 20, "subsets in double (n 2 to 70; sep 0, 1, 2, n/3, n - 1; stride 1, 2, 3, 5; at most 7, 50 or all; dxmin 0 and 0.3), both medians: the slopes of the pairs a filter finds, the middle median equal and the upper one bit for bit (a stable sort's element N / 2, %ld of them zero), the pairs counted, the work the subset's pairs or the cap: %d of %ld differ", zero_sets, bad, sets);
+        /* the float form at a least separation of n / 3, every second pair, at most 128 slopes, dx over 1e-4 and the
+           upper median, on frames 1/120 apart with noise and outliers, 2 to 64 of them; and the same without the cap */
+        bad = 0, sets = 0;
+        long capped = 0;
+        for (int capv = 0; capv < 2; capv++)
+            for (int m = 2; m <= 64; m++)
+                for (int rep = 0; rep < 12; rep++) {
+                    const double t0 = 100 * u01(), rate = 0.2 + 3.8 * u01();
+                    ts_frames(fx, fy, m, t0, rate, 0.003, rep % 2 ? 0.1 : 0, 0, 0);
+                    const mk_theil_opts o = {m / 3, 2, capv ? 0 : 128, 1e-4f, MK_THEIL_UPPER};
+                    const long N = ts_reff(fx, fy, m, m / 3, 2, capv ? 0 : 128, 1e-4f, fr), wk = mk_theil_work(m, &o);
+                    float b = 7;
+                    long np = -1;
+                    const int r = mk_theil_slope_f32(fx, fy, m, &o, fw, wk, &b, &np);
+                    sets++, capped += !capv && ts_count(m, m / 3, 2) > 128;
+                    if (!N) { bad += r != -1; continue; }
+                    bad += r != 0 || np != N || !same_bitsf(b, ts_upf(fr, N)) || wk > (capv ? TW : 128);
+                }
+        CHECK(bad == 0 && capped > 300, "float, pairs at least n/3 apart, every second one, dx over 1e-4, the upper median, at most 128 slopes (%ld sets of 2 to 64 frames where the cap binds) and with no cap: the stable sort's element N / 2 bit for bit, the pairs counted: %d of %ld differ", capped, bad, sets);
+        /* ties, 32 to 64 frames: a clock that stops for a third to two thirds of the frames early on (pairs of dx 0
+           in the subset, not taken, so the cap counts the pairs taken), times stamped twice, values held, times near
+           1e5 s where float's spacing is about a frame */
+        bad = 0, sets = 0;
+        long skipped = 0;
+        for (int m = 32; m <= 64; m++)
+            for (int rep = 0; rep < 16; rep++) {
+                const int kind = rep % 4;
+                const double t0 = kind == 3 ? 1e5 + 100 * u01() : 100 * u01(), rate = 0.2 + 3.8 * u01();
+                ts_frames(fx, fy, m, t0, rate, 0.003, 0.05, kind == 1 ? 0.3 : 0, 0.3);
+                if (kind == 0) {
+                    const int k0 = (int)(u01() * m / 4), len = m / 3 + (int)(u01() * m / 3);
+                    for (int k = k0 + 1; k < k0 + len && k < m; k++) fx[k] = fx[k0];
+                }
+                const mk_theil_opts o = {m / 3, 2, 128, 1e-4f, MK_THEIL_UPPER};
+                const long N = ts_reff(fx, fy, m, m / 3, 2, 128, 1e-4f, fr);
+                float b = 7;
+                long np = -1;
+                const int r = mk_theil_slope_f32(fx, fy, m, &o, fw, 128, &b, &np);
+                sets++;
+                int skip = 0;
+                for (int i = 0; i < m && !skip; i++)
+                    for (int j = i + m / 3; j < m && !skip; j += 2) skip = !(fx[j] - fx[i] > 1e-4f);
+                skipped += skip;
+                bad += !N ? r != -1 : r != 0 || np != N || !same_bitsf(b, ts_upf(fr, N));
+            }
+        CHECK(bad == 0 && skipped > 100, "float with ties, 32 to 64 frames, at most 128 slopes: a clock stopped for a third to two thirds of them, times stamped twice, values held, times near 1e5 s (%ld sets with a pair of the subset not taken): bit for bit, the pairs counted: %d of %ld differ", skipped, bad, sets);
+        /* -0 and +0 among the slopes: the upper median's zero is the stable order's in both forms, where the
+           selection alone would give the other zero in some sets */
+        bad = 0, sets = 0;
+        long seldiff = 0;
+        for (int rep = 0; rep < 3000; rep++) {
+            const long n = 4 + rep % 12;
+            for (long i = 0; i < n; i++) {
+                const double u = u01();
+                fx[i] = 0.5f * (float)i;
+                fy[i] = u < 0.4 ? -0.0f : u < 0.8 ? 0.0f : u < 0.9 ? 1.0f : -0.5f;
+                ax[i] = fx[i], ay[i] = fy[i];
+            }
+            const long sep = rep % 2 ? n / 3 : 1, st = rep % 2 ? 2 : 1;
+            const mk_theil_opts o = {sep, st, 0, 0, MK_THEIL_UPPER};
+            const long N = ts_reff(fx, fy, n, sep, st, 0, 0, fr), Nd = ts_ref(ax, ay, n, sep, st, 0, 0, aw + TW / 2);
+            if (!N) continue;
+            for (long k = 0; k < N; k++) ar[k] = fr[k];
+            const double sel = mk_select(ar, N, N / 2), wantd = ts_up(aw + TW / 2, Nd);
+            const float want = ts_upf(fr, N);
+            seldiff += !signbit(sel) != !signbit(want) && want == 0; /* signbit's nonzero differs by type */
+            float b = 7;
+            double bd = 7;
+            long np = -1, npd = -1;
+            const int r = mk_theil_slope_f32(fx, fy, n, &o, fw, mk_theil_work(n, &o), &b, &np);
+            const int rd = mk_theil_slope(ax, ay, n, &o, aw, mk_theil_work(n, &o), &bd, &npd);
+            sets++;
+            bad += r != 0 || rd != 0 || np != N || npd != Nd || !same_bitsf(b, want) || !same_bits(bd, wantd);
+        }
+        CHECK(bad == 0 && seldiff > 20, "-0 and +0 slopes, 4 to 15 points, every pair and the n/3 subset: the upper median's zero the stable order's, float and double, in %ld sets (%ld where the selection alone gives the other zero): %d differ", sets, seldiff, bad);
+        /* the float form's middle median against the slopes sorted */
+        bad = 0, sets = 0;
+        for (int rep = 0; rep < 600; rep++) {
+            const long n = 2 + rep % 79;
+            for (long i = 0; i < n; i++) fx[i] = (float)t_rand(), fy[i] = u01() < 0.2 ? 0.5f : (float)t_rand();
+            const long sep = rep % 3 == 0 ? 1 : rep % 3 == 1 ? n / 3 : 2, st = rep % 3 == 0 ? 1 : rep % 3 == 1 ? 2 : 3;
+            if ((sep < 1 ? 1 : sep) >= n) continue;
+            const mk_theil_opts o = {sep, st, 0, 0, MK_THEIL_MID};
+            const long N = ts_reff(fx, fy, n, sep, st, 0, 0, fr);
+            float b = 7;
+            long np = -1;
+            const int r = mk_theil_slope_f32(fx, fy, n, &o, fw, mk_theil_work(n, &o), &b, &np);
+            sets++;
+            bad += !N ? r != -1 : r != 0 || np != N || b != ts_midf(fr, N);
+        }
+        CHECK(bad == 0 && sets > 500, "float, the middle median, every pair and two subsets (n 2 to 80): the mean of the two middle slopes sorted (in float), %d of %ld differ", bad, sets);
+        /* the subset counted: mk_theil_work against the pairs enumerated, every n to 70, sep 0 to n + 1, stride 1 to 6,
+           at most 0, 1, 5 or 40; the third-apart, every-second subset at 12 and 64 frames */
+        bad = 0, sets = 0;
+        for (long n = 0; n <= 70; n++)
+            for (long sep = -1; sep <= n + 1; sep++)
+                for (long st = 1; st <= 6; st++) {
+                    const long c = n >= 2 ? ts_count(n, sep, st) : 0;
+                    for (int ci = 0; ci < 4; ci++) {
+                        const long cap = ci == 0 ? 0 : ci == 1 ? 1 : ci == 2 ? 5 : 40;
+                        sets++;
+                        bad += mk_theil_work(n, &(mk_theil_opts){sep, st, cap, 0, MK_THEIL_MID}) != (cap && cap < c ? cap : c);
+                    }
+                }
+        const long w12 = mk_theil_work(12, &(mk_theil_opts){4, 2, 0, 0, 0}), w64 = mk_theil_work(64, &(mk_theil_opts){21, 2, 0, 0, 0}), w64c = mk_theil_work(64, &(mk_theil_opts){21, 2, 128, 0, 0});
+        CHECK(bad == 0 && w12 == 20 && w64 == 484 && w64c == 128, "the work counted: against the pairs enumerated for %ld subsets (n 0 to 70, sep -1 to n + 1, stride 1 to 6, at most 0, 1, 5, 40): %d differ; pairs a third apart, every second one: %ld at 12 points, %ld at 64, %ld at most 128 (20, 484, 128)", sets, bad, w12, w64, w64c);
+        /* dxmin worked by hand: x 0 to 1 in quarters, y = 2 x and one point 1 off: pairs over 0.25 apart only */
+        {
+            const double hx[5] = {0, 0.25, 0.5, 0.75, 1}, hy[5] = {0, 1.5, 1, 1.5, 2};
+            const float gx[5] = {0, 0.25f, 0.5f, 0.75f, 1}, gy[5] = {0, 1.5f, 1, 1.5f, 2};
+            double b = 7, w10[10];
+            float g = 7, v10[10];
+            long np = -1, ng = -1;
+            const mk_theil_opts o = {1, 1, 0, 0.25, MK_THEIL_MID};
+            const int r = mk_theil_slope(hx, hy, 5, &o, w10, 10, &b, &np), rg = mk_theil_slope_f32(gx, gy, 5, &o, v10, 10, &g, &ng);
+            CHECK(r == 0 && rg == 0 && np == 6 && ng == 6 && b == 2 && g == 2, "dxmin 0.25 on x 0 to 1 in quarters: the 6 pairs over 0.25 apart (%ld and %ld), slope %g and %g (2): slopes 0, 2/3, 2, 2, 2, 2", np, ng, b, (double)g);
+        }
+        /* refusals, in both forms, slope and pairs untouched */
+        {
+            double dx5[6] = {0, 1, 2, 3, 4, 5}, dy5[6] = {0, 1, 2, 3, 4, 5}, dw[64], b = 7;
+            float gx6[6] = {0, 1, 2, 3, 4, 5}, gy6[6] = {0, 1, 2, 3, 4, 5}, gw[64], g = 7;
+            long np = -9;
+            const mk_theil_opts d0 = mk_theil_defaults();
+            int nref = 0, nrow = 0;
+#define TS_REFUSE(rd, rf) do { nrow++; nref += (rd) == -1 && (rf) == -1; } while (0)
+            TS_REFUSE(mk_theil_slope(NULL, dy5, 6, NULL, dw, 64, &b, &np), mk_theil_slope_f32(NULL, gy6, 6, NULL, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, NULL, 6, NULL, dw, 64, &b, &np), mk_theil_slope_f32(gx6, NULL, 6, NULL, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, NULL, NULL, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, NULL, NULL, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, NULL, dw, 64, NULL, &np), mk_theil_slope_f32(gx6, gy6, 6, NULL, gw, 64, NULL, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 1, NULL, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 1, NULL, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 0, NULL, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, -5, NULL, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, (1L << 31) + 1, NULL, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, (1L << 31) + 1, NULL, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, &(mk_theil_opts){1, 0, 0, 0, 0}, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, &(mk_theil_opts){1, -1, 0, 0, 0}, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, &(mk_theil_opts){1, 1, -1, 0, 0}, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, &(mk_theil_opts){1, 1, -1, 0, 0}, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, &(mk_theil_opts){1, 1, 0, -1, 0}, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, &(mk_theil_opts){1, 1, 0, NAN, 0}, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, &(mk_theil_opts){1, 1, 0, 0, 2}, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, &(mk_theil_opts){1, 1, 0, 0, -1}, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, &(mk_theil_opts){6, 1, 0, 0, 0}, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, &(mk_theil_opts){11, 1, 0, 0, 0}, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, NULL, dw, mk_theil_work(6, &d0) - 1, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, NULL, gw, 14, &g, &np));
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, &(mk_theil_opts){1, 1, 0, 5, 0}, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, &(mk_theil_opts){1, 1, 0, 5, 0}, gw, 64, &g, &np));
+            dx5[3] = NAN, gx6[3] = INFINITY;
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, NULL, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, NULL, gw, 64, &g, &np));
+            dx5[3] = 3, gx6[3] = 0x1p127f, dy5[2] = -INFINITY;
+            TS_REFUSE(mk_theil_slope(dx5, dy5, 6, NULL, dw, 64, &b, &np), mk_theil_slope_f32(gx6, gy6, 6, NULL, gw, 64, &g, &np));
+            dy5[2] = 2, gx6[3] = 3, gy6[4] = -0x1p127f;
+            TS_REFUSE(-1, mk_theil_slope_f32(gx6, gy6, 6, NULL, gw, 64, &g, &np));
+            gy6[4] = 4;
+            const double ex5[5] = {2, 2, 2, 2, 2}, bx[2] = {0, 0x1p-1000}, by[2] = {0, 0x1p1000};
+            const float ef5[5] = {2, 2, 2, 2, 2}, cx[2] = {0, 1e-30f}, cy[2] = {0, 1e30f};
+            TS_REFUSE(mk_theil_slope(ex5, dy5, 5, NULL, dw, 64, &b, &np), mk_theil_slope_f32(ef5, gy6, 5, NULL, gw, 64, &g, &np));
+            TS_REFUSE(mk_theil_slope(bx, by, 2, NULL, dw, 64, &b, &np), mk_theil_slope_f32(cx, cy, 2, NULL, gw, 64, &g, &np));
+            mk_theilfit tf = {0};
+            const int inf_sen = !mk_theil_sen(bx, by, 2, 0, &tf) && isinf(tf.slope), untouched = b == 7 && g == 7 && np == -9;
+            const int fine = !mk_theil_slope(dx5, dy5, 6, NULL, dw, 15, &b, &np) && b == 1 && np == 15 && !mk_theil_slope_f32(gx6, gy6, 6, NULL, gw, 15, &g, &np) && g == 1;
+#undef TS_REFUSE
+            CHECK(nref == nrow && nrow == 19 && untouched && inf_sen && fine, "refusals, double and float: NULL x, y, work or slope; n 1, 0, -5, 2^31 + 1; stride 0 and -1; maxpairs -1; dxmin -1 and NaN; median 2 and -1; sep 6 and 11 of 6; work one short; dxmin past every difference; a NaN, an infinity, 2^127 in float; x all equal; a slope past the largest value (mk_theil_sen returns it infinite): %d of %d refused, slope and pairs untouched; the same data made good: slope 1", nref, nrow);
+        }
+        /* a small difference beside a huge value: x 0, 1, 2 and y 0, 2^-60, 2^1020, the first pair alone: 2^-60 (one
+           scale for all of y, set by 2^1020, once erased it: 0); every pair: 2^1019; x 0, 2^-60, 2^1020 and y 0, 1, 2,
+           the first pair alone: 2^60 (one scale for x once made its dx 0 and skipped the pair) */
+        {
+            const double hx[3] = {0, 1, 2}, hy[3] = {0, 0x1p-60, 0x1p1020}, kx[3] = {0, 0x1p-60, 0x1p1020}, ky[3] = {0, 1, 2};
+            double sw[3], b1 = 7, b2 = 7, b3 = 7;
+            long n1 = -1, n2 = -1, n3 = -1;
+            const mk_theil_opts o1 = {1, 1, 1, 0, MK_THEIL_MID};
+            const int r1 = mk_theil_slope(hx, hy, 3, &o1, sw, 1, &b1, &n1), r2 = mk_theil_slope(hx, hy, 3, NULL, sw, 3, &b2, &n2), r3 = mk_theil_slope(kx, ky, 3, &o1, sw, 1, &b3, &n3);
+            CHECK(!r1 && b1 == 0x1p-60 && n1 == 1 && !r2 && b2 == 0x1p1019 && n2 == 3 && !r3 && b3 == 0x1p60 && n3 == 1,
+                  "y 0, 2^-60, 2^1020 at x 0, 1, 2: the first pair %a (2^-60), every pair %a (2^1019); x 0, 2^-60, 2^1020: the first pair %a (2^60)", b1, b2, b3);
+        }
+        /* values across the whole range, (1 + u) 2^k with k from -1074 to 1000 (no difference past the largest double),
+           every pair and the first 1 to 3: the slopes as the pairs compute them unscaled, the middle median equal and
+           the upper one bit for bit (or -1 where that median is not finite) */
+        {
+            enum { WN = 20, WP = WN * (WN - 1) / 2 };
+            double vx[WN], vy[WN], ref[WP], sw[WP];
+            long bad = 0, sets = 0;
+            for (int rep = 0; rep < 600; rep++) {
+                const long n = 3 + rep % 18;
+                for (long i = 0; i < n; i++) {
+                    const double ux = u01(), uy = u01(), kx = u01(), ky = u01(), sx = u01(), sy = u01();
+                    vx[i] = (sx < 0.5 ? -1 : 1) * ldexp(1 + ux, (int)(2075 * kx) - 1074);
+                    vy[i] = (sy < 0.5 ? -1 : 1) * ldexp(1 + uy, (int)(2075 * ky) - 1074);
+                }
+                const long cap = rep % 4, N = ts_ref(vx, vy, n, 1, 1, cap, 0, ref);
+                if (!N) continue;
+                const int med = rep % 2 ? MK_THEIL_UPPER : MK_THEIL_MID;
+                const mk_theil_opts ow = {1, 1, cap, 0, med};
+                const double want = med == MK_THEIL_MID ? ts_mid(ref, N) : ts_up(ref, N);
+                double b = 7;
+                long np = -1;
+                const int r = mk_theil_slope(vx, vy, n, &ow, sw, mk_theil_work(n, &ow), &b, &np);
+                sets++;
+                if (!isfinite(want)) { bad += r != -1; continue; }
+                bad += r != 0 || np != N || (med == MK_THEIL_MID ? b != want : !same_bits(b, want));
+            }
+            CHECK(bad == 0 && sets > 500, "values (1 + u) 2^k, k -1074 to 1000, 3 to 20 points, every pair and the first 1 to 3, both medians: the slopes the pairs give unscaled, %ld of %ld sets differ", bad, sets);
+        }
+        /* the time a call on frames: float, the n/3 subset at most 128 and with no cap, against sorting the subset's
+           slopes; double on every pair (printed, not checked) */
+        {
+            const int sz[3] = {12, 32, 64};
+            double tk[4] = {0}, ts[4] = {0}, td = 0;
+            int agree = 1;
+            for (int rep = 0; rep < 2000; rep++) {
+                for (int a = 0; a < 4; a++) {
+                    const int m = a < 3 ? sz[a] : 64;
+                    const double f0 = 100 * u01(), rate = 0.2 + 3.8 * u01();
+                    ts_frames(fx, fy, m, f0, rate, 0.003, 0.05, 0, 0);
+                    const mk_theil_opts o = {m / 3, 2, a < 3 ? 128 : 0, 1e-4f, MK_THEIL_UPPER};
+                    float b = 7, c = 8;
+                    long np = 0;
+                    double t0 = now_us();
+                    const int r = mk_theil_slope_f32(fx, fy, m, &o, fw, mk_theil_work(m, &o), &b, &np);
+                    tk[a] += now_us() - t0, t0 = now_us();
+                    const long N = ts_reff(fx, fy, m, m / 3, 2, a < 3 ? 128 : 0, 1e-4f, fr);
+                    c = ts_upf(fr, N);
+                    ts[a] += now_us() - t0;
+                    agree &= r == 0 && same_bitsf(b, c);
+                }
+                for (int i = 0; i < 64; i++) ax[i] = fx[i], ay[i] = fy[i];
+                double b = 0;
+                const double t0 = now_us();
+                agree &= !mk_theil_slope(ax, ay, 64, NULL, aw, 2016, &b, NULL);
+                td += now_us() - t0;
+            }
+            CHECK(agree, "the time a call, float, pairs n/3 apart, every second one, at most 128: %.2f us at 12 frames (20 pairs), %.2f at 32 (128 of 132), %.2f at 64 (128 of 484); with no cap at 64 (484) %.2f; against sorting those slopes by insertion %.2f, %.2f, %.2f and %.2f; double, every pair of 64 (2016): %.2f us (the time not checked)",
+                  tk[0] / 2000, tk[1] / 2000, tk[2] / 2000, tk[3] / 2000, ts[0] / 2000, ts[1] / 2000, ts[2] / 2000, ts[3] / 2000, td / 2000);
+        }
     }
     return wrong;
 }

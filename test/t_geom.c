@@ -168,7 +168,8 @@ int main(void)
             if (hi != bi || (bi >= 0 && tb != bt)) fails++;
             nhits += bi >= 0;
             if (mk_bvh_any_hit(&B, o, d, 0, 1.5) != (bi >= 0 && bt < 1.5)) anybad++;
-            double p[3] = {3 * t_rand(), 3 * t_rand(), 3 * t_rand()}, q[3], bd = INFINITY;
+            const double u0 = t_rand(), u1 = t_rand(), u2 = t_rand();
+            double p[3] = {3 * u0, 3 * u1, 3 * u2}, q[3], bd = INFINITY;
             int bn = -1, tn;
             for (int s = 0; s < nt; s++) {
                 double w[3], c[3], d2 = mk_closest_pt_tri(p, V + 3 * T[3 * s], V + 3 * T[3 * s + 1], V + 3 * T[3 * s + 2], w, c);
@@ -362,7 +363,8 @@ int main(void)
         int bad = 0, tot = 0;
         for (int k = 0; k < 2000; k++) {
             mk_aabb q;
-            double c[3] = {3 * t_rand(), 3 * t_rand(), t_rand()}, h = k % 4 ? 0.3 * fabs(t_rand()) : 0;
+            const double u0 = t_rand(), u1 = t_rand(), u2 = t_rand();
+            double c[3] = {3 * u0, 3 * u1, u2}, h = k % 4 ? 0.3 * fabs(t_rand()) : 0;
             for (int i = 0; i < 3; i++) q.lo[i] = c[i] - h, q.hi[i] = c[i] + h;
             if (k % 5 == 0) { /* a box whose low x face is exactly a triangle's high x */
                 mk_aabb tb;
@@ -424,8 +426,10 @@ int main(void)
         int bad = rb != 0, nray = 0, cls[3] = {0, 0, 0};
         double worst = 0;
         for (int k = 0; k < 3000 && !rb; k++) {
-            const double p[3] = {0.6 + 1.8 * t_rand(), 1.2 * t_rand(), 1.2 * t_rand()}, wn = mk_winding_number(M.V, M.T, M.nt, p);
-            const double d[3] = {t_rand(), t_rand(), t_rand()};
+            const double u0 = t_rand(), u1 = t_rand(), u2 = t_rand();
+            const double p[3] = {0.6 + 1.8 * u0, 1.2 * u1, 1.2 * u2}, wn = mk_winding_number(M.V, M.T, M.nt, p);
+            const double u3 = t_rand(), u4 = t_rand(), u5 = t_rand();
+            const double d[3] = {u3, u4, u5};
             int edge, w, c = mk_bvh_count_wind_(&B, p, d, &edge, &w);
             if (edge) continue;
             nray++, worst = fmax(worst, fabs(wn - w));
@@ -476,6 +480,42 @@ int main(void)
         mk_bvh_free(&B);
         const int nt = B.nt, h1 = nt ? -9 : mk_bvh_first_hit(&B, o, d, 0, INFINITY, &t, NULL);
         CHECK(h0 == 0 && nt == 0 && h1 == -1, "a freed tree has nt %d and a query on it finds nothing (%d; before the free %d)", nt, h1, h0);
+    }
+    { /* zero-area triangles add 0 to mk_winding_number: with an inward cube, one with distinct corners on a line through
+         its inside, (0, 0, 0), (1, 1, 1), (3, 3, 3), one with a corner twice, one a point: the cube's sum bit for bit
+         at points 1e-9 off the line (the formula there is rounding alone, up to half a turn). A sliver 2^-40 off that
+         line has area: it adds the formula's value, the sum the formula's over every face bit for bit */
+        static const double cv[24] = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
+        static const int ct[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 5, 1, 0, 4, 5, 1, 6, 2, 1, 5, 6, 2, 7, 3, 2, 6, 7, 3, 4, 0, 3, 7, 4}; /* inward */
+        int same = 1, in = 1, plain = 1, n = 0;
+        for (int side = 1; side <= 6; side++) {
+            double V[3 * 13];
+            int T[3 * 16];
+            for (int j = 0; j < 24; j++) V[j] = side * cv[j];
+            const double ln[15] = {0, 0, 0, 1, 1, 1, 3, 3, 3, 2, 0.5, 0.25, 3, 3, 3 + 0x1p-40};
+            for (int j = 0; j < 15; j++) V[24 + j] = ln[j];
+            for (int j = 0; j < 36; j++) T[j] = ct[j];
+            const int extra[12] = {8, 9, 10, 9, 9, 11, 11, 11, 11, 8, 9, 12}; /* the line, a corner twice, a point, the sliver */
+            for (int j = 0; j < 12; j++) T[36 + j] = extra[j];
+            static const double ts[7] = {0.1, 0.5, 0.9, 1.5, 2.5, 3.5, 5.5};
+            for (int k = 0; k < 7 && ts[k] < side; k++) {
+                const double p[3] = {ts[k] + 1e-9, ts[k], ts[k]}, x12 = mk_winding_number(V, T, 12, p), x15 = mk_winding_number(V, T, 15, p), x16 = mk_winding_number(V, T, 16, p);
+                double s = 0; /* the formula over the cube and the sliver, as mk_winding_number forms each term */
+                for (int t = 0; t < 16; t++) {
+                    if (t >= 12 && t < 15) continue;
+                    const double *a = V + 3 * T[3 * t], *b = V + 3 * T[3 * t + 1], *c = V + 3 * T[3 * t + 2];
+                    double A[3], Bv[3], C[3];
+                    for (int q = 0; q < 3; q++) A[q] = a[q] - p[q], Bv[q] = b[q] - p[q], C[q] = c[q] - p[q];
+                    const double la = sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]), lb = sqrt(Bv[0] * Bv[0] + Bv[1] * Bv[1] + Bv[2] * Bv[2]), lc = sqrt(C[0] * C[0] + C[1] * C[1] + C[2] * C[2]);
+                    const double num = A[0] * (Bv[1] * C[2] - Bv[2] * C[1]) - A[1] * (Bv[0] * C[2] - Bv[2] * C[0]) + A[2] * (Bv[0] * C[1] - Bv[1] * C[0]);
+                    const double den = la * lb * lc + (A[0] * Bv[0] + A[1] * Bv[1] + A[2] * Bv[2]) * lc + (Bv[0] * C[0] + Bv[1] * C[1] + Bv[2] * C[2]) * la + (C[0] * A[0] + C[1] * A[1] + C[2] * A[2]) * lb;
+                    s += 2 * atan2(num, den);
+                }
+                s /= 4 * 3.14159265358979323846;
+                same &= !memcmp(&x15, &x12, sizeof x12), in &= x15 < -0.5, plain &= !memcmp(&x16, &s, sizeof s), n++;
+            }
+        }
+        CHECK(same && in && plain, "zero-area triangles (corners on a line through an inward cube, a corner twice, a point) add 0: at %d points 1e-9 off the line the cube's winding number bit for bit, inside; a sliver 2^-40 off the line adds its formula's value (the sum bit for bit)", n);
     }
     return wrong;
 }

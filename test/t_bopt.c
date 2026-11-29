@@ -658,7 +658,7 @@ int main(void)
         double worst = 0;
         int found = 1, st0 = 1;
         for (int trial = 0; trial < 4; trial++) {
-            double G[N * N], A[N * N], a[N], lo[N], hi[N], xu[N], best[N];
+            double G[N * N], A[N * N], a[N], lo[N], hi[N], xu[N], best[N] = {0};
             for (int i = 0; i < N * N; i++) A[i] = t_rand();
             for (int i = 0; i < N; i++)
                 for (int j = 0; j < N; j++) {

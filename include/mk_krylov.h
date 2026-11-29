@@ -163,7 +163,7 @@ static inline int mk_gmres_op(int n, mk_op_fn *A, void *actx, mk_op_fn *M, void 
     e = 0; /* planted fault: unscaled */
 #endif
     MK_PAR_FOR_(n, i0, i1, mk_gm_scale_blk_(b, e, r, i0, i1));
-    const double bn = sqrt(mk_dot_(r, r, n)), target = fmax(o.rtol * bn, ldexp(o.atol, -e));
+    const double bn = n ? sqrt(mk_dot_(r, r, n)) : 0, target = fmax(o.rtol * bn, ldexp(o.atol, -e));
     q.bnorm = ldexp(bn, e);
     int zero = 1, ret = 1, it = 0;
     {

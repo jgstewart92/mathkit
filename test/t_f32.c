@@ -45,7 +45,10 @@ int main(void)
     enum { N = 200000 };
     static double x[N];
     static float inv[N];
-    for (int i = 0; i < N; i++) x[i] = (t_rand() + 2) * exp2(100 * t_rand());
+    for (int i = 0; i < N; i++) {
+        const double rm = t_rand(), re = t_rand();
+        x[i] = (rm + 2) * exp2(100 * re);
+    }
     mk_recip_f32(x, inv, N);
     long over = 0;
     double worst = 0;

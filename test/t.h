@@ -8,7 +8,9 @@ static int wrong;
 #define SKIP(...) do { printf("SKIP  "); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
 #define T_PI 3.14159265358979323846
 static unsigned long long t_state = 88172645463325252ULL;
-[[maybe_unused]] static double t_rand(void) /* test-only uniform [-1, 1), independent of mk_rng */
+/* test-only uniform [-1, 1), independent of mk_rng. Draws in one expression (a call's arguments, an operator's
+   operands, an initializer's elements) come in an order each compiler picks: draw into locals first, one a declarator */
+[[maybe_unused]] static double t_rand(void)
 {
     t_state ^= t_state << 13, t_state ^= t_state >> 7, t_state ^= t_state << 17;
     return (double)(t_state >> 11) * 0x1.0p-52 - 1.0;

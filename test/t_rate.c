@@ -88,8 +88,8 @@ static void wlf_rows(void)
 {
     int zero = 0, n = 0;
     for (int i = 0; i < 2000; i++, n++) {
-        const double Tr = span(150, 400);
-        zero += mk_rate_wlf_log10(Tr, Tr, span(1, 30), span(20, 150)) == 0;
+        const double Tr = span(150, 400), C1 = span(1, 30), C2 = span(20, 150);
+        zero += mk_rate_wlf_log10(Tr, Tr, C1, C2) == 0;
     }
     CHECK(zero == n, "mk_rate_wlf_log10: exactly 0 at Tref (%d of %d)", zero, n);
     long double worst = 0;

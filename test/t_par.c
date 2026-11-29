@@ -393,7 +393,10 @@ int main(void)
         enum { RN = 1000003 };
         double *rx = malloc(sizeof(double) * RN);
         float *rf = malloc(sizeof(float) * RN);
-        for (long i = 0; i < RN; i++) rx[i] = t_rand() * exp2(40 * t_rand()), rf[i] = (float)rx[i];
+        for (long i = 0; i < RN; i++) {
+            const double rm = t_rand(), re = t_rand();
+            rx[i] = rm * exp2(40 * re), rf[i] = (float)rx[i];
+        }
         uint64_t hd[3], he[3], hw[3];
         for (int r = 0; r < NRUN; r++) {
             threads(nthr[r]);

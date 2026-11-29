@@ -243,7 +243,8 @@ int main(void)
         for (int rep = 0; rep < 20; rep++) {
             for (int i = 0; i < NR; i++) {
                 ra[i] = i ? t_rand() : 0, rc[i] = i + 1 < NR ? t_rand() : 0;
-                rb0[i] = rb[i] = (fabs(ra[i]) + fabs(rc[i]) + 0.01 + fabs(t_rand())) * (t_rand() < 0 ? -1 : 1);
+                const double rm = t_rand(), rs = t_rand();
+                rb0[i] = rb[i] = (fabs(ra[i]) + fabs(rc[i]) + 0.01 + fabs(rm)) * (rs < 0 ? -1 : 1);
                 rd0[i] = rd[i] = t_rand() * 1e3;
             }
             rr |= mk_tridiag(NR, ra, rb, rc, rd, rx);
@@ -284,6 +285,55 @@ int main(void)
         CHECK(z1 == -1 && z2 == -1 && z3 == -1 && z4 == -1 && z5 == 0 && od[0] == 0.5,
               "tridiag refuses a zero pivot (%d), a pivot 1e-17 of its row that needs pivoting (%d), a NaN right side (%d), n 0 (%d); n 1 gives 2 / 4 (%d)",
               z1, z2, z3, z4, z5);
+    }
+    { /* mk_tridiag_lu and mk_tridiag_lu_solve: mk_tridiag's bits on several sides with a, b and c kept, an analytic answer, the refusals */
+        enum { NM = 1000, SM = 4, N9 = 9 };
+        static double a[NM], b[NM], c[NM], a0[NM], b0[NM], c0[NM], lu[2 * NM], d[SM][NM], b2[NM], d2[NM], x2[NM];
+        long diff = 0, tot = 0;
+        int bad = 0, kept = 1;
+        for (int rep = 0; rep < 200; rep++) {
+            const int n = rep < 199 ? 1 + rep % 60 : NM;
+            for (int i = 0; i < n; i++) {
+                a0[i] = a[i] = i ? t_rand() : 0, c0[i] = c[i] = i + 1 < n ? t_rand() : 0;
+                const double rm = t_rand(), rs = t_rand();
+                b0[i] = b[i] = (fabs(a[i]) + fabs(c[i]) + 0.01 + fabs(rm)) * (rs < 0 ? -1 : 1);
+                for (int s = 0; s < SM; s++) d[s][i] = t_rand() * 1e3;
+            }
+            bad |= mk_tridiag_lu(n, a, b, c, lu);
+            for (int s = 0; s < SM; s++) {
+                memcpy(b2, b0, sizeof(double) * (size_t)n), memcpy(d2, d[s], sizeof(double) * (size_t)n);
+                bad |= mk_tridiag(n, a, b2, c, d2, x2);
+                bad |= mk_tridiag_lu_solve(n, c, lu, d[s]);
+                for (int i = 0; i < n; i++) diff += memcmp(&d[s][i], &x2[i], sizeof x2[i]) != 0;
+                tot += n;
+            }
+            kept &= !memcmp(a, a0, sizeof(double) * (size_t)n) && !memcmp(b, b0, sizeof(double) * (size_t)n) && !memcmp(c, c0, sizeof(double) * (size_t)n);
+        }
+        CHECK(bad == 0 && diff == 0 && kept,
+              "mk_tridiag_lu, then mk_tridiag_lu_solve on 4 sides of 200 random diagonally dominant systems (n 1 to 1000): mk_tridiag's answers bit for bit (%ld of %ld values differ), a, b and c kept",
+              diff, tot);
+        double ta[N9], tb[N9], tc[N9], tl[2 * N9], t1[N9], t2[N9], te = 0;
+        for (int i = 0; i < N9; i++) ta[i] = tc[i] = -1, tb[i] = 2, t1[i] = 1, t2[i] = i == 0;
+        int tr = mk_tridiag_lu(N9, ta, tb, tc, tl);
+        tr |= mk_tridiag_lu_solve(N9, tc, tl, t1) | mk_tridiag_lu_solve(N9, tc, tl, t2);
+        for (int i = 0; i < N9; i++)
+            te = fmax(te, fmax(fabs(t1[i] - (i + 1) * (N9 - i) / 2.0) / ((i + 1) * (N9 - i) / 2.0), fabs(t2[i] - (N9 - i) / 10.0) / ((N9 - i) / 10.0)));
+        CHECK(tr == 0 && te < 1e-14, "tridiag_lu, -x[i-1] + 2 x[i] - x[i+1] on 9 nodes, one factoring: d = 1 gives i (10 - i) / 2 and d = e0 gives (10 - i) / 10, to %.2g relative", te);
+        double za[2] = {0, 1}, zb[2] = {1, 1}, zc[2] = {1, 0}, pb[2] = {1e-17, 1}, nb[2] = {4, NAN}, gb[2] = {4, 4}, nd[2] = {1, NAN}, ob[1] = {4}, od[1] = {2};
+        double zl[4], pl[4], nl[4], gl[4], ol[2];
+        const int z1 = mk_tridiag_lu(2, za, zb, zc, zl), z2 = mk_tridiag_lu(2, za, pb, zc, pl), z3 = mk_tridiag_lu(2, za, nb, zc, nl);
+        const int z4 = mk_tridiag_lu(2, za, gb, zc, gl) == 0 ? mk_tridiag_lu_solve(2, zc, gl, nd) : 9;
+        const int z5 = mk_tridiag_lu(0, za, zb, zc, zl), z6 = mk_tridiag_lu_solve(0, zc, gl, od);
+        const int z7 = mk_tridiag_lu(1, za, ob, zc, ol) == 0 ? mk_tridiag_lu_solve(1, zc, ol, od) : 9;
+        CHECK(z1 == -1 && z2 == -1 && z3 == -1 && z4 == -1 && z5 == -1 && z6 == -1 && z7 == 0 && od[0] == 0.5,
+              "tridiag_lu refuses a zero pivot (%d), a pivot 1e-17 of its row that needs pivoting (%d), a NaN in b (%d), n 0 (%d); the solve a NaN right side (%d), n 0 (%d); n 1 gives 2 / 4 (%d)",
+              z1, z2, z3, z5, z4, z6, z7);
+        /* the pivot test's edge: a pivot of 1 in a row |b| + |c| = 2^52 (exactly 2^-52 of it) refused, in one of 2^52 - 1 taken */
+        double ea[2] = {0, 0}, eb[2] = {1, 1}, ec[2] = {0x1p52 - 1, 0}, ed[2] = {1, 1}, el[4];
+        const int e1 = mk_tridiag(2, ea, eb, ec, ed, ed), e2 = mk_tridiag_lu(2, ea, (double[2]){1, 1}, ec, el);
+        ec[0] = 0x1p52 - 2, eb[0] = eb[1] = 1, ed[0] = ed[1] = 1;
+        const int e3 = mk_tridiag(2, ea, eb, ec, ed, ed), e4 = mk_tridiag_lu(2, ea, (double[2]){1, 1}, ec, el);
+        CHECK(e1 == -1 && e2 == -1 && e3 == 0 && e4 == 0, "tridiag and tridiag_lu refuse a pivot of exactly 2^-52 of its row (%d, %d) and take one just over it (%d, %d)", e1, e2, e3, e4);
     }
     return wrong;
 }

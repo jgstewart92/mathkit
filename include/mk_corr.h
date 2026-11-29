@@ -8,6 +8,10 @@
                          coefficients by mk_lstsq (Householder QR), each one's standard error and their covariance.
    mk_theil_sen          the median of the pairwise slopes (Theil 1950, Sen 1968), the intercept as the median of
                          y - b x, and Sen's interval from the slopes' order statistics.
+   mk_theil_slope, mk_theil_slope_f32, mk_theil_work, mk_theil_defaults
+                         Theil-Sen's slope alone on the caller's work array, allocating nothing, in double (on every
+                         pair mk_theil_sen's slope bit for bit) and in float; over every pair or a fixed subset (a least
+                         index separation, a stride, a cap on the count), the middle or the upper median.
    mk_wwelford_*         a running weighted mean and variance (West 1979) on data shifted by its first value, mergeable
                          (Chan, Golub and LeVeque 1983); with every weight 1 it is mk_welford bit for bit.
    mk_hist, mk_hist_edges, mk_hist_bin, mk_hist_edge
@@ -31,6 +35,7 @@
 #include "mk_linalg.h"
 #include "mk_rng.h"
 #include "mk_stats.h"
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -398,6 +403,236 @@ static inline int mk_theil_sen(const double *x, const double *y, long n, double 
     f.intercept = mk_median(s, n);
     free(s);
     *out = f;
+    return 0;
+}
+
+/* Theil-Sen's slope alone, on the caller's work array: nothing is allocated, so a real-time loop may call it.
+   mk_theil_slope works in double, each pair at its own scale: dx = x[j] - x[i] and the slope (y[j] - y[i]) / dx as
+   computed, a difference past the largest double taken as twice the difference of the halves; mk_theil_slope_f32 in
+   float with float's own arithmetic, nothing scaled. (mk_theil_sen scales x and y by the powers of two that put their
+   largest values under 1: where that keeps every value, difference and slope normal its slopes are these bit for bit;
+   a slope under 2^-1022 it rounds twice, the scaled quotient and then into the subnormals, so it can end a unit off
+   this one; and past that range it loses bits, a difference of 2^-60 beside a y of 2^1020 entirely, which
+   mk_theil_slope keeps.)
+   The pairs (i, j), in this order: i = 0, 1, ..., and for each i, j = i + s, i + s + stride, ... while j < n, s the
+   least separation sep (1 for a sep under 1: every pair). A pair is taken when |x[j] - x[i]| > dxmin (in the float form
+   dxmin rounded to float); with maxpairs > 0 only the first maxpairs pairs taken count and the rest are not visited.
+   Of the N slopes taken, MK_THEIL_MID gives the middle one, or for an even N the mean of the two middle ones as
+   mk_median forms it (so with mk_theil_defaults(), every pair, mk_theil_slope's slope is mk_theil_sen's bit for bit,
+   on data whose values, differences and slopes stay normal under mk_theil_sen's scaling);
+   MK_THEIL_UPPER the one of rank N / 2 from 0 in ascending order, equal slopes kept in pair order: a stable sort's
+   element N / 2, which only a zero's sign can tell from another order's. No intercept and no interval (a subset of
+   the pairs has no Sen's interval). o NULL: mk_theil_defaults(). pairs (may be NULL) gets N.
+   Work: mk_theil_work(n, o) elements, the subset's pairs or maxpairs if fewer, so maxpairs elements always suffice;
+   work must not share elements with x or y. Cost: O(n) to check the values, the pairs visited, and Hoare's selection
+   over the N slopes (mk_select's middle pivot): O(N) on average, O(N^2) for an order built against that pivot.
+   MK_THEIL_MID adds N / 2 comparisons for an even N; MK_THEIL_UPPER, when the slope is zero, a pass over the N, and
+   when the zeros taken have both signs a second walk over the pairs. No sort.
+   0, or -1 (slope and pairs untouched) for a NULL x, y, work or slope, n under 2 or over 2^31, a stride under 1,
+   maxpairs negative, dxmin negative or NaN, an unknown median, a sep that leaves no pair (sep >= n), nwork under
+   mk_theil_work(n, o), a value not finite (in float also one of magnitude 2^127 or more, past which a difference could
+   overflow), no pair taken, or a slope not finite (mk_theil_sen returns an infinite one). */
+enum { MK_THEIL_MID = 0, MK_THEIL_UPPER = 1 };
+typedef struct {
+    long sep;      /* the least j - i of a pair (under 1: 1) */
+    long stride;   /* j steps by this from i + sep; at least 1 */
+    long maxpairs; /* only the first this many pairs taken count; 0 for all */
+    double dxmin;  /* a pair is taken when |x[j] - x[i]| > dxmin (0: x[j] != x[i]); at least 0 */
+    int median;    /* MK_THEIL_MID or MK_THEIL_UPPER */
+} mk_theil_opts;
+static inline mk_theil_opts mk_theil_defaults(void) { return (mk_theil_opts){1, 1, 0, 0, MK_THEIL_MID}; }
+
+/* the elements the work array needs; 0 when the arguments leave no pair or are refused (n under 2 or over 2^31, a stride
+   under 1, maxpairs negative, sep >= n) */
+static inline long mk_theil_work(long n, const mk_theil_opts *o)
+{
+    const mk_theil_opts d = o ? *o : mk_theil_defaults();
+    if (n < 2 || (long long)n > (1LL << 31) || d.stride < 1 || d.maxpairs < 0) return 0;
+    const long long s = d.sep < 1 ? 1 : d.sep;
+    if (s >= n) return 0;
+    /* i = 0 .. K - 1, K = n - s, each with floor((K - 1 - i) / stride) + 1 pairs: K = q stride + r */
+    const long long K = n - s, st = d.stride, q = K / st, r = K % st;
+#if defined(MK_MUTATE) && MK_MUTATE == 966
+    long long c = K + st * (q * (q - 1) / 2) + 0 * r; /* planted fault: the r counts of q left out */
+#else
+    long long c = K + st * (q * (q - 1) / 2) + r * q;
+#endif
+    if (d.maxpairs > 0 && c > d.maxpairs) c = d.maxpairs;
+    return c > LONG_MAX ? 0 : (long)c;
+}
+
+/* the options as the two forms take them, d filled (sep at least 1, the stride at most n, so j + stride cannot
+   overflow): the work's length, or 0 to refuse */
+static inline long mk_theil_ok_(long n, const mk_theil_opts *o, mk_theil_opts *d, long nwork)
+{
+    *d = o ? *o : mk_theil_defaults();
+    const long nw = mk_theil_work(n, d);
+    if (nw < 1 || nwork < nw || !(d->dxmin >= 0) || (d->median != MK_THEIL_MID && d->median != MK_THEIL_UPPER)) return 0;
+    if (d->sep < 1) d->sep = 1;
+    if (d->stride > n) d->stride = n; /* one pair an i either way */
+    return nw;
+}
+
+/* a difference b - a as computed, or (past the largest double) b / 2 - a / 2 with *h set: halving is exact for numbers
+   that large, and the other one's share is under its rounding */
+static inline double mk_theil_diff_(double a, double b, int *h)
+{
+    const double d = b - a;
+    if (isfinite(d)) return *h = 0, d;
+    return *h = 1, b * 0.5 - a * 0.5;
+}
+/* the taken pairs' slopes in order, at most cap, each pair at its own scale: dx = x[j] - x[i] against dxmin and the
+   slope (y[j] - y[i]) / dx as computed, a difference past the largest double halved (no shared scale, so a small
+   difference is never lost beside a large value: y scaled by its largest |y_i| lost 2^-60 beside 2^1020; where such a
+   scale keeps every value normal, as mk_theil_sen's does on most data, the slopes are its bits). Each into w; with w
+   NULL nothing is stored and the walk stops at the zr-th zero slope (from 0), put in *z. Returns the count walked. */
+static inline long mk_theil_walk_(const double *x, const double *y, long n, long s, long st, double dm, double *w, long cap, long zr, double *z)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 961
+    st = 1; /* planted fault: the stride ignored */
+#endif
+    long N = 0;
+    for (long i = 0; i < n - s && N < cap; i++) {
+        for (long j = i + s; j < n && N < cap; j += st) {
+            int hx, hy;
+#if defined(MK_MUTATE) && MK_MUTATE == 965
+            const double dx = x[j] - x[i] + 0 * (hx = 0); /* planted fault: no guard, a difference past the largest double left infinite */
+#else
+            const double dx = mk_theil_diff_(x[i], x[j], &hx);
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 964
+            if (!(fabs(dx) >= dm && dx != 0)) continue; /* planted fault: a difference of exactly dxmin taken */
+#else
+            if (!(hx ? isfinite(dm) : fabs(dx) > dm)) continue; /* a halved dx is past every finite dxmin */
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 988
+            const double dy = (y[j] * 0x1p-1021 - y[i] * 0x1p-1021) * 0x1p1021 + 0 * (hy = 0); /* planted fault 988: the difference at the scale of the largest double, small ones lost */
+#else
+            const double dy = mk_theil_diff_(y[i], y[j], &hy);
+#endif
+            const double v = hx == hy ? dy / dx : hy ? dy / dx * 2 : dy / dx * 0.5;
+            if (w) w[N] = v;
+            N++;
+            if (!w && v == 0 && zr-- == 0) { *z = v; return N; }
+        }
+    }
+    return N;
+}
+
+static inline int mk_theil_slope(const double *x, const double *y, long n, const mk_theil_opts *o, double *work, long nwork, double *slope, long *pairs)
+{
+    mk_theil_opts d;
+    const long nw = x && y && work && slope ? mk_theil_ok_(n, o, &d, nwork) : 0;
+    if (!nw) return -1;
+    for (long i = 0; i < n; i++)
+        if (!isfinite(x[i]) || !isfinite(y[i])) return -1;
+    const double dm = d.dxmin;
+    const long N = mk_theil_walk_(x, y, n, d.sep, d.stride, dm, work, nw, -1, NULL);
+    if (N == 0) return -1;
+    double b;
+    if (d.median == MK_THEIL_MID) b = mk_median(work, N);
+    else {
+        b = mk_select(work, N, N / 2);
+        if (b == 0) { /* of the zeros, the stable order's: the (N / 2 - below)-th in pair order */
+            long below = 0, nz = 0, neg = 0;
+            for (long k = 0; k < N; k++) below += work[k] < 0, nz += work[k] == 0, neg += work[k] == 0 && signbit(work[k]);
+            if (neg > 0 && neg < nz) (void)mk_theil_walk_(x, y, n, d.sep, d.stride, dm, NULL, N, N / 2 - below, &b);
+        }
+    }
+    if (!isfinite(b)) return -1;
+    *slope = b;
+    if (pairs) *pairs = N;
+    return 0;
+}
+
+/* mk_select in float: the k-th smallest (0-based) of a[n], a partly reordered */
+static inline float mk_theil_selectf_(float *a, long n, long k)
+{
+    long lo = 0, hi = n - 1;
+    while (lo < hi) {
+        const float piv = a[lo + (hi - lo) / 2];
+        long i = lo, j = hi;
+        while (i <= j) {
+            while (a[i] < piv) i++;
+            while (a[j] > piv) j--;
+            if (i <= j) { const float t = a[i]; a[i] = a[j], a[j] = t; i++, j--; }
+        }
+        if (k <= j) hi = j;
+        else if (k >= i) lo = i;
+        else break;
+    }
+    return a[k];
+}
+
+/* mk_theil_walk_ in float, as written: dx = x[j] - x[i], the slope (y[j] - y[i]) / dx */
+static inline long mk_theil_walkf_(const float *x, const float *y, long n, long s, long st, float dm, float *w, long cap, long zr, float *z)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 960
+    s = s > 1 ? s - 1 : s; /* planted fault: the least separation one short */
+#endif
+    long N = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 963
+    long seen = 0; /* planted fault: the cap counts the pairs visited, not those taken */
+#endif
+    for (long i = 0; i < n - s && N < cap; i++)
+        for (long j = i + s; j < n && N < cap; j += st) {
+#if defined(MK_MUTATE) && MK_MUTATE == 963
+            if (seen++ >= cap) return N;
+#endif
+            const float dx = x[j] - x[i];
+            if (!(fabsf(dx) > dm)) continue;
+            const float v = (y[j] - y[i]) / dx;
+            if (w) w[N] = v;
+            N++;
+            if (!w && v == 0 && zr-- == 0) { *z = v; return N; }
+        }
+    return N;
+}
+
+static inline int mk_theil_slope_f32(const float *x, const float *y, long n, const mk_theil_opts *o, float *work, long nwork, float *slope, long *pairs)
+{
+    mk_theil_opts d;
+    const long nw = x && y && work && slope ? mk_theil_ok_(n, o, &d, nwork) : 0;
+    if (!nw) return -1;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 968) /* planted fault 968: the values not checked */
+    for (long i = 0; i < n; i++)
+        if (!(fabsf(x[i]) < 0x1p127f) || !(fabsf(y[i]) < 0x1p127f)) return -1; /* so no difference overflows */
+#endif
+    const float dm = d.dxmin < (double)FLT_MAX ? (float)d.dxmin : INFINITY;
+    const long N = mk_theil_walkf_(x, y, n, d.sep, d.stride, dm, work, nw, -1, NULL);
+    if (N == 0) return -1;
+    float b;
+    if (d.median == MK_THEIL_MID) { /* mk_median's form, in float */
+        const float hi = mk_theil_selectf_(work, N, N / 2);
+        if (N % 2) b = hi;
+        else {
+#if defined(MK_MUTATE) && MK_MUTATE == 969
+            const float lo = work[N / 2 - 1]; /* planted fault: the lower half's largest not looked for */
+#else
+            float lo = work[0];
+            for (long k = 1; k < N / 2; k++) if (work[k] > lo) lo = work[k];
+#endif
+            const float m = 0.5f * (lo + hi);
+            b = isfinite(m) ? m : 0.5f * lo + 0.5f * hi;
+        }
+    } else {
+#if defined(MK_MUTATE) && MK_MUTATE == 962
+        const long k = (N - 1) / 2; /* planted fault: the lower middle for an even count */
+#else
+        const long k = N / 2;
+#endif
+        b = mk_theil_selectf_(work, N, k);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 967) /* planted fault 967: a zero's sign left to the selection */
+        if (b == 0) {
+            long below = 0, nz = 0, neg = 0;
+            for (long q = 0; q < N; q++) below += work[q] < 0, nz += work[q] == 0, neg += work[q] == 0 && signbit(work[q]);
+            if (neg > 0 && neg < nz) (void)mk_theil_walkf_(x, y, n, d.sep, d.stride, dm, NULL, N, k - below, &b);
+        }
+#endif
+    }
+    if (!isfinite(b)) return -1;
+    *slope = b;
+    if (pairs) *pairs = N;
     return 0;
 }
 

@@ -5,13 +5,21 @@
    between two walls, corridors one cell wide; the tie rule worked by hand and the same path at any order of the
    neighbours; the waypoints' segments against an exact test of every cell they meet, their length and cost against
    the path's, their cost against sampling; the middle of a corridor under the soft cost; a start and a goal in the
-   margin, and a narrow door the backing out must not pass; the refusals; the bytes recorded for this version; and the
-   time on 1024 x 1024 grids, checked against a heap Dijkstra written out here. */
+   margin, and a narrow door the backing out must not pass; the back-out along every branch of equal d2: a goal whose
+   two branches tie and its mirror image, a start freed by a diagonal branch where the orthogonal one ends in a local
+   maximum, a cone of branches along a long wall, a start in a narrow door reaching both rooms, a corridor with no
+   rising way out; every grid of at most 12 cells against its mirror image; random grids and rooms with an end in the
+   margin against the back-out written out here, a heap Dijkstra over its cells, and their mirror images; the
+   refusals; the bytes recorded for this version; the time on 1024 x 1024 grids, checked against a heap Dijkstra
+   written out here; and the time of the back-out there. */
 #include "../include/mk_path.h"
 #include "t.h"
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static double now_ms(void)
 {
@@ -395,6 +403,161 @@ static int find_on(const grid *G, int sx, int sy, int gx, int gy, mk_path *p)
     return r;
 }
 
+/* may a back-out step from c to its neighbour q: q not a wall, of greater d2, past the corner rule (any: every such
+   step; else only to the greatest d2 among them, best) */
+static int rises(const grid *G, int c, int q)
+{
+    const int nx = G->nx;
+    return !G->wall[q] && G->d2[q] > G->d2[c] && corner_ok(G, c % nx, c / nx, q % nx - c % nx, q / nx - c / nx);
+}
+/* the cells a start or goal in the margin backs out along, as the top comment states them: from each cell to every
+   neighbour of the greatest d2 above its own (walls and refused diagonal steps out), each branch until a kept cell;
+   any 1: to every neighbour of greater d2 instead (every rising way). Into walked (1 a cell); the margin cells walked,
+   *out 1 when a branch reaches a kept cell */
+static int backout(const grid *G, int c0, unsigned char *walked, int any, int *out)
+{
+    const int nx = G->nx, ny = G->ny;
+    if (out) *out = 0;
+    if (G->wall[c0] || G->ok[c0]) return 0;
+    int *st = malloc(sizeof(int) * (size_t)(nx * ny)), n = 0, cnt = 0;
+    if (!walked[c0]) walked[c0] = 1, cnt = 1;
+    st[n++] = c0;
+    while (n) {
+        const int c = st[--n], cx = c % nx, cy = c / nx;
+        long long best = -2;
+        for (int k = 0; k < 9; k++) {
+            const int x = cx + k % 3 - 1, y = cy + k / 3 - 1, q = y * nx + x;
+            if (k != 4 && x >= 0 && y >= 0 && x < nx && y < ny && rises(G, c, q) && G->d2[q] > best) best = G->d2[q];
+        }
+        for (int k = 0; k < 9; k++) {
+            const int x = cx + k % 3 - 1, y = cy + k / 3 - 1, q = y * nx + x;
+            if (k == 4 || x < 0 || y < 0 || x >= nx || y >= ny || !rises(G, c, q) || (!any && G->d2[q] != best)) continue;
+            if (G->ok[q]) {
+                if (out) *out = 1;
+                continue;
+            }
+            if (!walked[q]) walked[q] = 1, cnt++, st[n++] = q;
+        }
+    }
+    free(st);
+    return cnt;
+}
+
+/* the least cost from s to t over the kept cells and those of walked: a heap Dijkstra on the grid's own factors and
+   corner rule, units of 2^-24; -1 with no path */
+static long long dijkstra_walked(const grid *G, int s, int t, const unsigned char *walked)
+{
+    const int nx = G->nx, ny = G->ny, N = nx * ny;
+    long long *d = malloc(sizeof(long long) * (size_t)N);
+    hent *h = malloc(sizeof(hent) * (size_t)(8 * N + 1));
+    unsigned char *done = calloc((size_t)N, 1);
+    long nh = 0;
+    for (int i = 0; i < N; i++) d[i] = -1;
+    d[s] = 0, h[nh++] = (hent){0, s};
+    while (nh) {
+        const hent top = h[0];
+        h[0] = h[--nh];
+        for (long i = 0;;) {
+            long l = 2 * i + 1, k = i;
+            if (l < nh && h[l].d < h[k].d) k = l;
+            if (l + 1 < nh && h[l + 1].d < h[k].d) k = l + 1;
+            if (k == i) break;
+            const hent tmp = h[i];
+            h[i] = h[k], h[k] = tmp, i = k;
+        }
+        const int u = top.c;
+        if (done[u] || top.d != d[u]) continue;
+        done[u] = 1;
+        if (u == t) break;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                const int x = u % nx + dx, y = u / nx + dy;
+                if ((!dx && !dy) || x < 0 || y < 0 || x >= nx || y >= ny) continue;
+                const int v = y * nx + x;
+                if (!(G->ok[v] || walked[v]) || done[v] || !corner_ok(G, u % nx, u / nx, dx, dy)) continue;
+                const long long w = d[u] + half(G->fac[u], dx && dy) + half(G->fac[v], dx && dy);
+                if (d[v] < 0 || w < d[v]) {
+                    d[v] = w;
+                    long i = nh++;
+                    h[i] = (hent){w, v};
+                    while (i && h[(i - 1) / 2].d > h[i].d) {
+                        const hent tmp = h[i];
+                        h[i] = h[(i - 1) / 2], h[(i - 1) / 2] = tmp, i = (i - 1) / 2;
+                    }
+                }
+            }
+    }
+    const long long r = done[t] ? d[t] : -1;
+    free(d), free(h), free(done);
+    return r;
+}
+
+/* the mirror image of A (x and y swapped), its walls and costs, known for the same options */
+static void grid_mirror(const grid *A, grid *B)
+{
+    grid_alloc(B, A->ny, A->nx);
+    if (A->cost) B->cost = malloc(sizeof(double) * (size_t)(A->nx * A->ny));
+    for (int y = 0; y < A->ny; y++)
+        for (int x = 0; x < A->nx; x++) {
+            B->wall[x * A->ny + y] = A->wall[y * A->nx + x];
+            if (A->cost) B->cost[x * A->ny + y] = A->cost[y * A->nx + x];
+        }
+    grid_know(B, A->r, A->band, A->soft, A->cut);
+}
+
+/* the back-out on a map, as the top comment states it, written out for the big grids (the map's d2, walk and corner
+   rule): from c0, every neighbour of the greatest d2 above the cell's own, each branch until a kept cell; the cells
+   into mark (1) and list, their count */
+static int backout_map(const mk_path_map *m, int c0, unsigned char *mark, int *list)
+{
+    const int nx = m->nx, ny = m->ny;
+    int cnt = 0;
+    mark[c0] = 1, list[cnt++] = c0;
+    for (int i = 0; i < cnt; i++) {
+        const int c = list[i], cx = c % nx, cy = c / nx;
+        float best = m->d2[c];
+        for (int pass = 0; pass < 2; pass++)
+            for (int j = 0; j < 9; j++) {
+                const int x = cx + j % 3 - 1, y = cy + j / 3 - 1;
+                if (j == 4 || x < 0 || y < 0 || x >= nx || y >= ny) continue;
+                const int q = y * nx + x, a = m->walk[cy * nx + x] != 0, b = m->walk[y * nx + cx] != 0;
+                if (!m->walk[q] || !(m->d2[q] > m->d2[c]) || (x != cx && y != cy && !(m->o.cut_corners ? a || b : a && b))) continue;
+                if (!pass) best = m->d2[q] > best ? m->d2[q] : best;
+                else if (m->d2[q] == best && m->walk[q] == 2 && !mark[q]) mark[q] = 1, list[cnt++] = q;
+            }
+    }
+    return cnt;
+}
+
+/* a random cell of class want (1 kept, 2 in the margin), -1 when none in 1000 tries */
+static int pick_class(const grid *G, int want)
+{
+    for (int i = 0; i < 1000; i++) {
+        const int c = (int)(u01() * G->nx * G->ny);
+        if (!G->wall[c] && (G->ok[c] ? 1 : 2) == want) return c;
+    }
+    return -1;
+}
+
+/* rooms: walls along every row and column that is a multiple of sp, each wall between two crossings with a door of w
+   cells at a random place */
+static void rooms(grid *G, int nx, int ny, int sp, int w)
+{
+    grid_alloc(G, nx, ny);
+    for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++) G->wall[y * nx + x] = (x % sp == 0) || (y % sp == 0);
+    for (int y = 0; y < ny; y += sp)
+        for (int x0 = 0; x0 + 1 < nx; x0 += sp) {
+            const int len = (x0 + sp < nx ? sp : nx - x0) - 1, at = x0 + 1 + (int)(u01() * (len - w + 1 > 0 ? len - w + 1 : 1));
+            for (int x = at; x < at + w && x < nx && x < x0 + sp; x++) G->wall[y * nx + x] = 0;
+        }
+    for (int x = 0; x < nx; x += sp)
+        for (int y0 = 0; y0 + 1 < ny; y0 += sp) {
+            const int len = (y0 + sp < ny ? sp : ny - y0) - 1, at = y0 + 1 + (int)(u01() * (len - w + 1 > 0 ? len - w + 1 : 1));
+            for (int y = at; y < at + w && y < ny && y < y0 + sp; y++) G->wall[y * nx + x] = 0;
+        }
+}
+
 int main(void)
 {
     const long long U = 16777216, D = 2 * half(1, 1);
@@ -497,6 +660,202 @@ int main(void)
         grid_know(&G, 3.6, 1, 1, 0);
         CHECK(find_on(&G, 2, 2, 27, 4, &p) == MK_PATH_NONE, "a start in a corridor narrower than the walker: no way out");
         grid_free(&G);
+        grid_alloc(&G, 5, 3); /* a corridor 1 cell wide, radius 1: each cell its own branches, a local maximum */
+        for (int x = 0; x < 5; x++) G.wall[x] = G.wall[2 * 5 + x] = 1;
+        grid_know(&G, 1, 1, 1, 0);
+        const int rn = find_on(&G, 0, 1, 1, 1, &p);
+        CHECK(rn == 0 && p.n == 2, "  in a corridor 1 cell wide at radius 1, the next cell: the two ends' branches meet, a path of 2 cells");
+        mk_path_free(&p);
+        CHECK(find_on(&G, 0, 1, 2, 1, &p) == MK_PATH_NONE, "  two cells along: the branches do not meet, no way out");
+        grid_free(&G);
+    }
+    { /* the back-out along every branch of equal d2 */
+        grid A, B;
+        mk_path p, q;
+        /* walls at (0, 0), (2, 2), (1, 3) and (2, 3) of a 3 x 4 grid, radius 1: the goal (0, 1) has two branches of equal
+           d2, to (1, 1), which leads out, and to (0, 2), a local maximum; in the mirror image their index order swaps */
+        grid_alloc(&A, 3, 4), A.wall[0] = A.wall[2 * 3 + 2] = A.wall[3 * 3 + 1] = A.wall[3 * 3 + 2] = 1, grid_know(&A, 1, 0, 0, 0);
+        grid_mirror(&A, &B);
+        const int ra = find_on(&A, 2, 1, 0, 1, &p), rb = find_on(&B, 1, 2, 1, 0, &q);
+        CHECK(ra == 0 && rb == 0 && p.cost == 2 && q.cost == 2 && p.n == 3 && q.n == 3,
+              "3 x 4, radius 1, (2, 1) to a goal (0, 1) in the margin whose two branches tie: a path, cost 2; its mirror image (4 x 3, (1, 2) to (1, 0)) the same (%d, %d)", ra, rb);
+        mk_path_free(&p), mk_path_free(&q);
+        grid_free(&A), grid_free(&B);
+        /* walls at (0, 1), (3, 1) and (0, 2) of a 4 x 4 grid, radius 1: from the start (1, 1) three steps tie at d2 2, the
+           orthogonal one to (1, 0), a local maximum, and two diagonal ones; the one to (2, 2) leads out */
+        grid_alloc(&A, 4, 4), A.wall[4] = A.wall[7] = A.wall[8] = 1, grid_know(&A, 1, 0, 0, 0);
+        unsigned char w[16] = {0};
+        int out = 0;
+        const int nb = backout(&A, 5, w, 0, &out);
+        const int rf = find_on(&A, 1, 1, 2, 3, &p);
+        CHECK(rf == 0 && p.cost * 16777216.0 == (double)(U + D) && p.n == 3 && p.cell[1] == 10 && out && nb == 4 && w[1] && w[2] && w[10],
+              "4 x 4, radius 1, a start (1, 1) whose orthogonal step of the greatest d2 ends in a local maximum: out by a diagonal one of equal d2 to (2, 2), cost 1 + 1.4142135382 (%d)", rf);
+        mk_path_free(&p);
+        grid_free(&A);
+        /* a long wall along y = 10 of a 30 x 30 grid, radius 5, no soft cost: from (15, 11) each step up ties three ways,
+           so every cell of a cone of 25 is walked and the walker leaves diagonally toward a goal off to the side */
+        grid_alloc(&A, 30, 30);
+        for (int x = 0; x < 30; x++) A.wall[10 * 30 + x] = 1;
+        grid_know(&A, 5, 1, 0, 0);
+        unsigned char *wc = calloc(900, 1);
+        const int ncone = backout(&A, 11 * 30 + 15, wc, 0, &out);
+        free(wc);
+        const int rc = find_on(&A, 15, 11, 28, 25, &p);
+        CHECK(rc == 0 && ncone == 25 && p.cost * 16777216.0 == (double)(U + 13 * D),
+              "a long wall, radius 5, (15, 11) to (28, 25): a cone of 25 cells walked, so out diagonally, cost 1 + 13 diagonal steps (one branch straight out: 9 + 9)");
+        mk_path_free(&p);
+        grid_free(&A);
+        /* a door too narrow for the walker: a start in the door itself, on the wall's line, branches into both rooms; one by
+           a jamb on a room's side still does not pass (the row above) */
+        door_grid(&A, 30, 21, 10, 12, 5), grid_know(&A, 2.6, 1, 1, 0);
+        const int rd1 = find_on(&A, 12, 10, 15, 17, &p);
+        mk_path_free(&p);
+        const int rd2 = find_on(&A, 12, 10, 15, 3, &p);
+        mk_path_free(&p);
+        const int rd3 = find_on(&A, 15, 3, 12, 10, &p);
+        mk_path_free(&p);
+        const int rd4 = find_on(&A, 15, 17, 12, 10, &p);
+        mk_path_free(&p);
+        CHECK(rd1 == 0 && rd2 == 0 && rd3 == 0 && rd4 == 0,
+              "a door of 5 cells at radius 2.6, a start (12, 10) in it by a jamb: out into either room, and reached as a goal from either (%d %d %d %d)", rd1, rd2, rd3, rd4);
+        grid_free(&A);
+        /* a corridor 7 cells wide at radius 3.6: no rising way out at all, though the branches now walk a cone */
+        grid_alloc(&A, 30, 9);
+        for (int x = 0; x < 30; x++) A.wall[x] = A.wall[8 * 30 + x] = 1;
+        grid_know(&A, 3.6, 1, 1, 0);
+        unsigned char *wt = calloc(270, 1);
+        int o1 = 1, o2 = 1;
+        const int n1 = backout(&A, 2 * 30 + 2, wt, 0, &o1);
+        memset(wt, 0, 270);
+        backout(&A, 2 * 30 + 2, wt, 1, &o2);
+        free(wt);
+        CHECK(n1 == 9 && !o1 && !o2 && find_on(&A, 2, 2, 27, 2, &p) == MK_PATH_NONE && find_on(&A, 27, 2, 2, 2, &p) == MK_PATH_NONE && !p.n,
+              "  a corridor narrower than the walker, (2, 2) to (27, 2): its branches 9 cells, no rising way out at all: MK_PATH_NONE either way");
+        grid_free(&A);
+    }
+    { /* the mirror image, exhaustively: every wall pattern of every grid of at most 12 cells (nx <= ny: the others are
+         their mirror images), radii 1 to 2.5, corners cut and not, every ordered pair of free cells with an end in the
+         margin, each search's return and cost against its mirror image's */
+        long nq = 0, nmaps = 0, bad = 0;
+#ifdef _OPENMP
+        const int nt0 = omp_get_max_threads();
+        omp_set_num_threads(1); /* some 290,000 maps of a few cells: a team of one each (the same bytes at any count, mk_par.h) */
+#endif
+        for (int nx = 1; nx <= 12; nx++)
+            for (int ny = nx; nx * ny <= 12; ny++) {
+                const int N = nx * ny;
+                unsigned char w[12] = {0}, wt[12] = {0};
+                for (long pat = 0; pat < 1L << N; pat++) {
+                    for (int c = 0; c < N; c++) w[c] = (unsigned char)((pat >> c) & 1), wt[(c % nx) * ny + c / nx] = w[c];
+                    for (int ir = 0; ir < 4; ir++)
+                        for (int cut = 0; cut < 2; cut++) {
+                            mk_path_opts o;
+                            mk_path_defaults(&o);
+                            o.radius = 1 + 0.5 * ir, o.soft_cost = 0, o.cut_corners = cut;
+                            mk_path_map a, b;
+                            if (mk_path_map_init(&a, w, NULL, nx, ny, &o)) {
+                                bad++;
+                                continue;
+                            }
+                            if (mk_path_map_init(&b, wt, NULL, ny, nx, &o)) {
+                                bad++, mk_path_map_free(&a);
+                                continue;
+                            }
+                            int any = 0;
+                            for (int c = 0; c < N; c++) any |= a.walk[c] == 2;
+                            nmaps += any;
+                            for (int s = 0; any && s < N; s++)
+                                for (int t = 0; t < N; t++) {
+                                    if (!a.walk[s] || !a.walk[t] || (a.walk[s] == 1 && a.walk[t] == 1)) continue;
+                                    mk_path ps, pt;
+                                    const int r1 = mk_path_find(&a, s % nx, s / nx, t % nx, t / nx, &ps), r2 = mk_path_find(&b, s / nx, s % nx, t / nx, t % nx, &pt);
+                                    nq++, bad += r1 != r2 || ps.cost != pt.cost;
+                                    mk_path_free(&ps), mk_path_free(&pt);
+                                }
+                            mk_path_map_free(&a), mk_path_map_free(&b);
+                        }
+                }
+            }
+#ifdef _OPENMP
+        omp_set_num_threads(nt0);
+#endif
+        CHECK(!bad && nq == 4823132, "every grid of at most 12 cells, radii 1 to 2.5, corners cut and not: %ld searches with an end in the margin on %ld maps, each the same return and cost as its mirror image (%ld differ)", nq, nmaps, bad);
+    }
+    { /* random grids with an end in the margin, against the back-out written out here and a Dijkstra over its cells; their
+         mirror images */
+        t_state = 31337ULL;
+        static const struct { int kind, nx, ny; double pw, r, band, soft; int cost, cut; } K[] = {
+            {0, 31, 23, 0.03, 1.3, 1, 1, 0, 0}, {0, 23, 31, 0.05, 2.2, 1, 0, 0, 0}, {0, 31, 23, 0.10, 0.9, 1, 1, 0, 1},
+            {0, 37, 19, 0.04, 2.7, 1, 1, 1, 0}, {0, 29, 29, 0.02, 3.3, 2, 3, 0, 1}, {1, 33, 33, 0, 1.6, 1, 1, 0, 0},
+            {1, 41, 25, 0, 2.4, 1, 0, 1, 1}, {1, 25, 41, 0, 3.1, 1, 1, 0, 0},
+        };
+        long nq = 0, found = 0, freed = 0, cheaper = 0, bst = 0, bcost = 0, bpath = 0, bsegs = 0, bmir = 0, nmir = 0;
+        for (size_t k = 0; k < sizeof K / sizeof *K; k++)
+            for (int rep = 0; rep < 3; rep++) {
+                grid G, M;
+                if (K[k].kind) rooms(&G, K[k].nx, K[k].ny, 8, 2 + rep);
+                else grid_random(&G, K[k].nx, K[k].ny, K[k].pw, 0);
+                if (K[k].cost) {
+                    G.cost = malloc(sizeof(double) * (size_t)(K[k].nx * K[k].ny));
+                    for (int c = 0; c < K[k].nx * K[k].ny; c++) G.cost[c] = 1 + 3 * u01();
+                }
+                grid_know(&G, K[k].r, K[k].band, K[k].soft, K[k].cut);
+                grid_mirror(&G, &M);
+                mk_path_opts o, om;
+                opts_of(&G, &o), opts_of(&M, &om);
+                mk_path_map m, mm;
+                if (mk_path_map_init(&m, G.wall, G.cost, G.nx, G.ny, &o)) bst++;
+                else if (mk_path_map_init(&mm, M.wall, M.cost, M.nx, M.ny, &om)) bst++, mk_path_map_free(&m);
+                else {
+                    unsigned char *w = malloc((size_t)(G.nx * G.ny)), *w1 = malloc((size_t)(G.nx * G.ny));
+                    for (int i = 0; i < 30; i++) {
+                        const int s = pick_class(&G, i % 3 == 1 ? 1 : 2), t = pick_class(&G, i % 3 == 0 ? 1 : 2);
+                        if (s < 0 || t < 0) continue;
+                        nq++;
+                        memset(w, 0, (size_t)(G.nx * G.ny)), memset(w1, 0, (size_t)(G.nx * G.ny));
+                        backout(&G, s, w, 0, NULL), backout(&G, t, w, 0, NULL);
+                        const long long want = dijkstra_walked(&G, s, t, w);
+                        /* one chain of steepest ascent, of equal d2 an orthogonal step first, then the lowest index (the cells
+                           a single branch walks: never fewer paths, never a lower cost than every branch) */
+                        for (int e = 0; e < 2; e++)
+                            for (int c = e ? t : s; !G.wall[c] && !G.ok[c];) {
+                                w1[c] = 1;
+                                int b = -1;
+                                for (int j = 0; j < 9; j++) {
+                                    const int x = c % G.nx + j % 3 - 1, y = c / G.nx + j / 3 - 1, qq = y * G.nx + x;
+                                    if (j == 4 || x < 0 || y < 0 || x >= G.nx || y >= G.ny || !rises(&G, c, qq)) continue;
+                                    const int oq = x == c % G.nx || y == c / G.nx, ob = b >= 0 && (b % G.nx == c % G.nx || b / G.nx == c / G.nx);
+                                    if (b < 0 || G.d2[qq] > G.d2[b] || (G.d2[qq] == G.d2[b] && ((oq && !ob) || (oq == ob && qq < b)))) b = qq;
+                                }
+                                if (b < 0 || G.ok[b]) break;
+                                c = b;
+                            }
+                        const long long one = dijkstra_walked(&G, s, t, w1);
+                        freed += want >= 0 && one < 0, cheaper += want >= 0 && one >= 0 && want < one;
+                        mk_path p, pm;
+                        const int r = mk_path_find(&m, s % G.nx, s / G.nx, t % G.nx, t / G.nx, &p);
+                        const int rm = mk_path_find(&mm, s / G.nx, s % G.nx, t / G.nx, t % G.nx, &pm);
+                        nmir++, bmir += rm != r || pm.cost != p.cost;
+                        if (want < 0) bst += r != MK_PATH_NONE || p.n;
+                        else if (r != 0) bst++;
+                        else {
+                            found++;
+                            long long got;
+                            if (!path_ok(&G, &p, s, t, w, &got)) bpath++;
+                            else if (got != want || p.cost * 16777216.0 != (double)want) bcost++;
+                            if (!segs_ok(&G, &p, w)) bsegs++;
+                        }
+                        mk_path_free(&p), mk_path_free(&pm);
+                    }
+                    free(w), free(w1);
+                    mk_path_map_free(&m), mk_path_map_free(&mm);
+                }
+                grid_free(&G), grid_free(&M);
+            }
+        CHECK(nq > 500 && found > 200 && !bst, "random grids and rooms, radii 0.9 to 3.3, an end in the margin: %ld searches (%ld paths), each status that of a Dijkstra over the kept cells and every branch written out here", nq, found);
+        CHECK(found > 200 && !bpath && !bcost && !bsegs, "  every path on those cells, its cost the Dijkstra's exactly, its waypoints on walked cells (%ld, %ld, %ld bad)", bpath, bcost, bsegs);
+        CHECK(freed > 0 && cheaper > 0, "  the grids exercise the branches: against one chain of steepest ascent (of equal d2 an orthogonal step first, then the lowest index), %ld found only along another branch, %ld cheaper", freed, cheaper);
+        CHECK(!bmir && nmir == nq, "  each the same return and cost as its mirror image (%ld searches)", nmir);
     }
     { /* the line of sight at a wall's corner point and at a cell entered across the minor axis */
         grid G;
@@ -734,6 +1093,81 @@ int main(void)
             if (!rm) mk_path_map_free(&m);
         }
         free(wall);
+    }
+    { /* time of the back-out on the 1024 x 1024 rooms above, radius 7: 2000 margin cells, each backed out alone (its
+         cells cleared after it, outside the timing), each its cells against the rule written out on the map here;
+         then a search from one of them; the times printed, not checked */
+        const int n = 1024, N = n * n;
+        unsigned char *wall = calloc((size_t)N, 1), *st = calloc((size_t)N, 1);
+        int *stack = malloc(sizeof(int) * (size_t)N), *todo = malloc(sizeof(int) * (size_t)N), *list = malloc(sizeof(int) * (size_t)N);
+        unsigned char *mark = calloc((size_t)N, 1);
+        for (int k = 64; k < n; k += 64)
+            for (int i = 0; i < n; i++)
+                if (!((i % 64) >= 24 && (i % 64) < 40)) wall[(long)k * n + i] = wall[(long)i * n + k] = 1;
+        mk_path_opts o;
+        mk_path_defaults(&o);
+        o.radius = 7;
+        mk_path_map m;
+        const int rm = mk_path_map_init(&m, wall, NULL, n, n, &o);
+        t_state = 4242ULL;
+        double tb = 0;
+        long walked = 0, most = 0;
+        int nb = 0, out = -1, same = 1;
+        for (int i = 0; !rm && nb < 2000 && i < 1000000; i++) {
+            const int c = (int)(u01() * N);
+            if (m.walk[c] != 2) continue;
+            nb++;
+            const double t0 = now_ms();
+            mk_path_chain_(&m, st, c, stack);
+            tb += now_ms() - t0;
+            const int nl = backout_map(&m, c, mark, list);
+            for (int j = 0; j < nl; j++) same &= (st[list[j]] & MK_PATH_CHAIN_) != 0, mark[list[j]] = 0;
+            long k = 1;
+            int nt = 0, kept = 0;
+            st[c] = 0, todo[nt++] = c;
+            while (nt) {
+                const int u = todo[--nt];
+                for (int j = 0; j < 9; j++) {
+                    const int x = u % n + j % 3 - 1, y = u / n + j / 3 - 1;
+                    if (j == 4 || x < 0 || y < 0 || x >= n || y >= n) continue;
+                    const int q = y * n + x;
+                    kept |= m.walk[q] == 1;
+                    if (st[q]) st[q] = 0, todo[nt++] = q, k++;
+                }
+            }
+            same &= k == nl;
+            walked += k, most = k > most ? k : most;
+            if (out < 0 && kept && c % n > 100 && c / n > 100) out = c;
+        }
+        int clean = 1;
+        for (int c = 0; c < N; c++) clean &= !st[c];
+        mk_path p;
+        const double t0 = now_ms();
+        const int rf = rm || out < 0 ? -1 : mk_path_find(&m, out % n, out / n, n - 20, n - 20, &p);
+        const double t1 = now_ms();
+        CHECK(!rm && nb == 2000 && clean && same && rf == 0,
+              "1024 x 1024 rooms, radius 7: 2000 margin cells backed out in %.2f ms (%.2f us each, %.1f cells walked each, at most %ld), each the cells of the rule written out here; a search from (%d, %d) %.1f ms, %ld cells expanded",
+              tb, 1e3 * tb / (nb ? nb : 1), (double)walked / (nb ? nb : 1), most, out % n, out / n, t1 - t0, rf == 0 ? p.expanded : 0L);
+        if (rf == 0) mk_path_free(&p);
+        if (!rm) mk_path_map_free(&m);
+        free(wall), free(st), free(stack), free(todo), free(list), free(mark);
+    }
+    {
+        /* a soft band so narrow that radius times it is 0: no soft cost, every factor 1 */
+        unsigned char b[9] = {0};
+        b[4] = 1;
+        mk_path_opts o;
+        mk_path_defaults(&o);
+        o.radius = 0.5, o.soft_band = 0x1p-1074, o.soft_cost = 1;
+        mk_path_map m;
+        const int rm = mk_path_map_init(&m, b, NULL, 3, 3, &o);
+        int one = rm == 0;
+        for (int c = 0; one && c < 9; c++) one = !m.fac || m.fac[c] == 1;
+        mk_path p;
+        const int rf = one ? mk_path_find(&m, 0, 0, 2, 0, &p) : -1;
+        CHECK(one && rf == 0 && p.cost == 2, "a soft band of 2^-1074 radii, so radius times it is 0: every factor 1, and (0, 0) to (2, 0) costs 2");
+        if (rf == 0) mk_path_free(&p);
+        if (!rm) mk_path_map_free(&m);
     }
     return wrong;
 }

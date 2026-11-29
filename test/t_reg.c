@@ -121,7 +121,8 @@ int main(void)
         int bad = 0, cnt = 0;
         for (int a = 0; a < 6; a++)
             for (int g = 0; g < 8; g++) {
-                double R[3][3], t[3] = {10 * t_rand(), 10 * t_rand(), 10 * t_rand()};
+                const double e0 = t_rand(), e1 = t_rand(), e2 = t_rand();
+                double R[3][3], t[3] = {10 * e0, 10 * e1, 10 * e2};
                 t_rot(axes[a], angs[g], R);
                 t_cloud(X, N, 3, 2, 1);
                 t_move(X, Y, N, R, 1, t, 0);
@@ -157,7 +158,8 @@ int main(void)
     {
         double er = 0, worse = INFINITY;
         for (int c = 0; c < 20; c++) {
-            double R[3][3], t[3] = {t_rand(), t_rand(), t_rand()}, ax[3] = {t_rand(), t_rand(), t_rand()};
+            const double e0 = t_rand(), e1 = t_rand(), e2 = t_rand(), e3 = t_rand(), e4 = t_rand(), e5 = t_rand();
+            double R[3][3], t[3] = {e0, e1, e2}, ax[3] = {e3, e4, e5};
             t_rot(ax, 3 * t_rand(), R);
             t_cloud(X, N, 2, 1.5, 1);
             t_move(X, Y, N, R, 1, t, 0.1);
@@ -250,7 +252,8 @@ int main(void)
         const double c0 = t_cost_R(X, Y, n, RT);
         double least = INFINITY;
         for (int k = 0; k < 20000; k++) {
-            double ax[3] = {t_rand(), t_rand(), t_rand()}, R2[3][3];
+            const double e0 = t_rand(), e1 = t_rand(), e2 = t_rand();
+            double ax[3] = {e0, e1, e2}, R2[3][3];
             t_rot(ax, T_PI * fabs(t_rand()), R2);
             least = fmin(least, t_cost_R(X, Y, n, R2));
         }

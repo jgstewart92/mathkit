@@ -13,6 +13,7 @@
    calls and results do not change between releases. */
 #ifndef MK_GEOM_H
 #define MK_GEOM_H
+#include "mk_hull2.h"
 #include "mk_par.h"
 #include <math.h>
 #include <stdlib.h>
@@ -524,18 +525,37 @@ static inline int mk_bvh_inside(const mk_bvh *B, const double *p)
     if (out && !in) return 0;
     return fabs(mk_winding_number(B->V, B->T, B->nt, p)) > 0.5; /* either orientation, like the parity and mk_sdf */
 }
+/* 1 when triangle abc has zero area exactly (its corners on one line, two or three of them at one place included),
+   else 0: the orientations of its corners in the three coordinate planes all 0 (mk_orient2: exact where every
+   coordinate is 0 or of magnitude 2^-480 to 2^500; outside that a triangle whose products of coordinates underflow may
+   be taken as flat). Out of line: rare, and inlined it slowed mk_winding_number by a tenth. */
+MK_COLD_ static int mk_tri_flat_(const double *a, const double *b, const double *c)
+{
+    if (mk_orient2(a, b, c) || mk_orient2(a + 1, b + 1, c + 1)) return 0;
+    const double a2[2] = {a[2], a[0]}, b2[2] = {b[2], b[0]}, c2[2] = {c[2], c[0]};
+    return !mk_orient2(a2, b2, c2);
+}
 /* The generalized winding number of the mesh at p (the sum of solid angles, Van Oosterom and Strackee 1983): 1 inside a
-   closed outward surface (-1 for an inward one), 0 outside, fractional for an open one. O(triangles), no tree
-   needed. */
+   closed outward surface (-1 for an inward one), 0 outside, fractional for an open one. A triangle of zero area (its
+   corners on one line, exactly) adds 0, where its formula would give rounding alone, up to half a turn near its line;
+   every other triangle adds its formula's value. O(triangles), no tree needed. */
 static inline double mk_winding_number(const double *V, const int *T, int nt, const double *p)
 {
     double s = 0;
     for (int t = 0; t < nt; t++) {
+        const double *a = V + 3 * (size_t)T[3 * (size_t)t], *b = V + 3 * (size_t)T[3 * (size_t)t + 1], *c = V + 3 * (size_t)T[3 * (size_t)t + 2];
         double A[3], Bv[3], C[3];
-        for (int k = 0; k < 3; k++) A[k] = V[3 * (size_t)T[3 * (size_t)t] + k] - p[k], Bv[k] = V[3 * (size_t)T[3 * (size_t)t + 1] + k] - p[k], C[k] = V[3 * (size_t)T[3 * (size_t)t + 2] + k] - p[k];
+        for (int k = 0; k < 3; k++) A[k] = a[k] - p[k], Bv[k] = b[k] - p[k], C[k] = c[k] - p[k];
         double la = sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]), lb = sqrt(Bv[0] * Bv[0] + Bv[1] * Bv[1] + Bv[2] * Bv[2]), lc = sqrt(C[0] * C[0] + C[1] * C[1] + C[2] * C[2]);
         double num = A[0] * (Bv[1] * C[2] - Bv[2] * C[1]) - A[1] * (Bv[0] * C[2] - Bv[2] * C[0]) + A[2] * (Bv[0] * C[1] - Bv[1] * C[0]);
         double den = la * lb * lc + (A[0] * Bv[0] + A[1] * Bv[1] + A[2] * Bv[2]) * lc + (Bv[0] * C[0] + Bv[1] * C[1] + Bv[2] * C[2]) * la + (C[0] * A[0] + C[1] * A[1] + C[2] * A[2]) * lb;
+        /* a flat triangle's num is rounding alone, at most about 10 2^-53 la lb lc (and underflow's, below 2^-1000):
+           only a num that small is asked whether its triangle is flat */
+#if defined(MK_MUTATE) && MK_MUTATE == 991
+        (void)mk_tri_flat_; /* 991: zero-area triangles summed as any other */
+#else
+        if (fabs(num) <= 0x1p-48 * (la * lb * lc) + 0x1p-1000 && mk_tri_flat_(a, b, c)) continue;
+#endif
         s += 2 * atan2(num, den);
     }
 #if defined(MK_MUTATE) && MK_MUTATE == 94

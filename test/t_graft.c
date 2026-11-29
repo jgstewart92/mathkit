@@ -147,7 +147,7 @@ int main(int argc, char **argv)
                     G[(k * 61 + j) * 61 + i] = (float)(hypot(hypot(x, y) - 0.9, z) - 0.35);
                 }
         mk_gmesh s, t;
-        int cs, ct;
+        int cs = 0, ct = 0;
         const int r1 = mk_mtet(F, n, lo, h, &s), r2 = mk_mtet(G, n, lo, h, &t);
         const double vs = tm_volume(s.V, s.T, s.nt), vt = tm_volume(t.V, t.T, t.nt), es = 4.0 / 3 * T_PI, et = 2 * T_PI * T_PI * 0.9 * 0.35 * 0.35;
         const int ks = r1 == 0 && closed(s.V, s.nv, s.T, s.nt, &cs), kt = r2 == 0 && closed(t.V, t.nv, t.T, t.nt, &ct);

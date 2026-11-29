@@ -1,7 +1,9 @@
 /* mathkit: a triangle mesh to a signed distance grid, negative inside (after Batty's SDFGen, 2007). Header only, C23.
    mk_sdf_mesh grids the mesh's box plus a margin, mk_sdf_mesh_box a given box; mk_sdf_sample interpolates; mk_sdf_free
-   frees. The mesh is double precision in mk_geom's layout (V[3 nv], T[3 nt]). Distances are float (rounded to 24 bits;
-   beyond FLT_MAX, 3.4e38, they read inf), on the nodes lo + h (i, j, k) at index (k n1 + j) n0 + i.
+   frees. mk_sdf_vox_box gives a box's inside alone, a byte a node: mk_sdf_mesh_box's signs without its distances, at
+   about the cost of the sign (mk_sdf_vox_free frees it). The mesh is double precision in mk_geom's layout (V[3 nv],
+   T[3 nt]). Distances are float (rounded to 24 bits; beyond FLT_MAX, 3.4e38, they read inf), on the nodes
+   lo + h (i, j, k) at index (k n1 + j) n0 + i.
    Distance: exact (mk_closest_pt_tri; Ericson 2005, 5.1.5) on the nodes within two cells of each triangle, then the
    nearest triangle passed on in two rounds of eight sweeps, each node keeping the nearest of its seven
    sweep-neighbours' triangles. Far from the mesh this is the distance to a triangle that is nearest or nearly so
@@ -22,8 +24,13 @@
    too, bit for bit.
    Threads (mk_par.h, with -fopenmp): the grid is the same bit for bit at any thread count. The band runs by tiles of
    rows, the sweeps as a wavefront of tiles, MK_SDF_EXACT, the winding numbers and the near nodes node by node, the
-   parity row by row; the crossings' sort and MK_SDF_FILL's flood are serial. Stable: calls and results do not change
-   between releases. */
+   parity row by row; the crossings' sort, MK_SDF_FILL's flood and mk_sdf_vox_box's near distances are serial. A call
+   opens its own parallel regions, and the sweeps wait at a barrier after every diagonal of tiles (16 times the
+   diagonals a call), which on a small grid costs more than the work, and on a loaded machine far more: 164 small
+   calls, each threaded, took 105 s on a 12-thread desktop at a load of 17 to 24, and 1.6 s run one call a thread,
+   each serial inside. For many small grids, call from inside your own parallel region, one call a thread (OpenMP's
+   default of one active level then runs a call's regions on the calling thread alone), or build the calling file
+   without -fopenmp. Stable: calls and results do not change between releases. */
 #ifndef MK_SDF_H
 #define MK_SDF_H
 #if defined(MK_MUTATE) && MK_MUTATE == 145
@@ -290,7 +297,17 @@ static inline int mk_sdf_mesh(const double *V, int nv, const int *T, int nt, dou
    box's nodes (an upper bound; MK_SDF_EXACT makes every node exact). MK_SDF_FILL is refused (its flood starts at the
    grid's faces, which a box may cut inside the mesh). -1 as mk_sdf_mesh, or for a box not finite or with hi below
    lo. */
+static inline int mk_sdf_box_nodes_(const double *V, int nv, const int *T, int nt, double h, const double box[6], int flags, mk_sdf *g, size_t *pN, double *pextra);
 static inline int mk_sdf_mesh_box(const double *V, int nv, const int *T, int nt, double h, const double box[6], int flags, mk_sdf *g)
+{
+    size_t N;
+    double extra;
+    if (mk_sdf_box_nodes_(V, nv, T, nt, h, box, flags, g, &N, &extra)) return -1;
+    return mk_sdf_grid_(V, T, nt, flags, N, extra, g);
+}
+/* mk_sdf_mesh_box's nodes and its checks: g's n, lo, h and in set, their count in *pN, and the farthest a node can
+   lie from the mesh in *pextra; 0, or -1 with *g zeroed */
+static inline int mk_sdf_box_nodes_(const double *V, int nv, const int *T, int nt, double h, const double box[6], int flags, mk_sdf *g, size_t *pN, double *pextra)
 {
     memset(g, 0, sizeof *g);
     double in[6];
@@ -315,7 +332,102 @@ static inline int mk_sdf_mesh_box(const double *V, int nv, const int *T, int nt,
 #endif
     }
     g->h = h;
-    return mk_sdf_grid_(V, T, nt, flags, N, extra, g);
+    *pN = N, *pextra = extra;
+    return 0;
+}
+/* the sign of every node of phi[N] (each a distance, not negative, on entry; the magnitudes are kept): the parity of
+   each row's crossings along the first axis, a row odd on that ray cast again nearby or else signed node by node by
+   the winding number, and each node nearer the mesh than 4e-4 h signed by a ray of its own; g's reray, odd_rows and
+   near counted. 0, or -1 for no memory. */
+static inline int mk_sdf_sign_(const double *V, const int *T, int nt, const mk_sdf_lat_ *L, size_t N, float *phi, mk_sdf *g)
+{
+    const double h = L->h;
+    const int nx = L->n[0], ny = L->n[1], nz = L->n[2];
+    /* the sign: crossings of a ray along the first axis through each row (j, k), set off from the row's nodes by
+       fractions of h; each triangle adds its crossing to the rows its (y, z) box covers */
+    size_t ncr = 0, capc = 1 << 16;
+    mk_sdf_cross_ *cr = malloc(sizeof *cr * capc);
+    const double oy = 1.234567e-4 * h, oz = 2.345678e-4 * h;
+    for (int f = 0; f < nt && cr; f++) {
+        const double *A = V + 3 * (size_t)T[3 * (size_t)f], *B = V + 3 * (size_t)T[3 * (size_t)f + 1], *C = V + 3 * (size_t)T[3 * (size_t)f + 2];
+        const double ymn = fmin(A[1], fmin(B[1], C[1])), ymx = fmax(A[1], fmax(B[1], C[1])), zmn = fmin(A[2], fmin(B[2], C[2])), zmx = fmax(A[2], fmax(B[2], C[2]));
+        /* clamped before the conversion: a triangle may lie more than INT_MAX cells from a box's node 0 */
+        const int j0 = mk_sdf_ci_(ceil((ymn - oy - L->lo[1]) / h), 0, ny), j1 = mk_sdf_ci_(floor((ymx - oy - L->lo[1]) / h), -1, ny - 1);
+        const int k0 = mk_sdf_ci_(ceil((zmn - oz - L->lo[2]) / h), 0, nz), k1 = mk_sdf_ci_(floor((zmx - oz - L->lo[2]) / h), -1, nz - 1);
+        for (int k = k0; k <= k1 && cr; k++)
+            for (int j = j0; j <= j1; j++) {
+                const double y = mk_sdf_p_(L, 1, j) + oy, z = mk_sdf_p_(L, 2, k) + oz;
+                const double ay = A[1] - y, az = A[2] - z, by = B[1] - y, bz = B[2] - z, cy = C[1] - y, cz = C[2] - z;
+                const double w0 = by * cz - bz * cy, w1 = cy * az - cz * ay, w2 = ay * bz - az * by;
+                if (!((w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0))) continue;
+                const double s = w0 + w1 + w2;
+                if (s == 0) continue; /* the triangle seen edge-on */
+                if (ncr == capc) {
+                    mk_sdf_cross_ *c2 = realloc(cr, sizeof *cr * (capc *= 2));
+                    if (!c2) { free(cr), cr = NULL; break; }
+                    cr = c2;
+                }
+                cr[ncr].row = j + (int64_t)ny * k, cr[ncr].x = (w0 * A[0] + w1 * B[0] + w2 * C[0]) / s, ncr++;
+            }
+    }
+    if (!cr) return -1;
+    qsort(cr, ncr, sizeof *cr, mk_sdf_cmp_);
+    /* each row with crossings, cr[seg[s] .. seg[s + 1]), signed on its own; the rows odd on every ray then node by
+       node */
+    long nseg = 0;
+    for (size_t c = 0; c < ncr; c++) nseg += c == 0 || cr[c].row != cr[c - 1].row;
+    size_t *seg = malloc(sizeof *seg * ((size_t)nseg + 1));
+    signed char *st = malloc((size_t)nseg + 1);
+    if (!seg || !st) { free(seg), free(st), free(cr); return -1; }
+    for (size_t c = 0, s = 0; c < ncr; c++)
+        if (c == 0 || cr[c].row != cr[c - 1].row) seg[s++] = c;
+    seg[nseg] = ncr;
+    MK_OMP_(omp parallel if(nseg > 1))
+    {
+        mk_sdf_x_ *xs = NULL; /* each thread's own crossings buffer */
+        size_t capx = 0;
+        MK_OMP_(omp for schedule(dynamic, 16))
+        for (long s = 0; s < nseg; s++) st[s] = (signed char)mk_sdf_row_(V, T, nt, L, cr + seg[s], (long)(seg[s + 1] - seg[s]), oy, oz, phi, &xs, &capx);
+        free(xs);
+    }
+    int bad = 0;
+    for (long s = 0; s < nseg; s++) bad |= st[s] < 0, g->reray += st[s] == 1, g->odd_rows += st[s] == 2;
+    int64_t *rows = bad ? NULL : malloc(sizeof *rows * (size_t)(g->odd_rows ? g->odd_rows : 1));
+    for (long s = 0, w = 0; rows && s < nseg; s++)
+        if (st[s] == 2) rows[w++] = cr[seg[s]].row;
+    free(seg), free(st), free(cr);
+    if (!rows) return -1;
+    const long nw = g->odd_rows * (long)nx; /* a node a block: each is O(triangles) */
+    MK_OMP_(omp parallel for schedule(dynamic, 1) if(nw > 1))
+    for (long q = 0; q < nw; q++) mk_sdf_wind_blk_(V, T, nt, L, rows, phi, q, q + 1);
+    free(rows);
+    /* a node nearer the mesh than the rays' offset (4e-4 h; the offset is 2.7e-4 h) may lie on the other side of its
+       ray: a ray set off by 1/50 of its distance decides it, every point within that distance being on its side; the
+       winding number if that ray too is odd. Each such node on its own. */
+    long ncand = 0;
+    for (size_t id = 0; id < N; id++) ncand += (double)fabsf(phi[id]) < 4e-4 * h && phi[id] != 0 && !(MK_SDF_MUT145_);
+    if (ncand) {
+        size_t *cand = malloc(sizeof *cand * (size_t)ncand);
+        if (!cand) return -1;
+        for (size_t id = 0, c = 0; id < N; id++)
+            if ((double)fabsf(phi[id]) < 4e-4 * h && phi[id] != 0) cand[c++] = id;
+        MK_OMP_(omp parallel if(ncand > 1))
+        {
+            mk_sdf_x_ *xs = NULL;
+            size_t capx = 0;
+            MK_OMP_(omp for schedule(dynamic, 8))
+            for (long c = 0; c < ncand; c++)
+                if (mk_sdf_near_(V, T, nt, L, cand[c], phi, &xs, &capx)) {
+                    MK_OMP_(omp atomic write)
+                    bad = 1;
+                }
+            free(xs);
+        }
+        free(cand);
+        if (bad) return -1;
+        g->near = ncand;
+    }
+    return 0;
 }
 /* the grid's work once its nodes are set (g->n, g->lo, g->h, g->in): band, sweeps, MK_SDF_EXACT, sign, MK_SDF_FILL.
    extra widens BIG, a node's value until a triangle reaches it, past the farthest a node lies from the mesh (0: the
@@ -326,7 +438,6 @@ static inline int mk_sdf_grid_(const double *V, const int *T, int nt, int flags,
     double bi[3]; /* MK_SDF_LATTICE: node 0's lattice index, so a node is (bi + i) h exactly, the same in every grid */
     const int lat = flags & MK_SDF_LATTICE;
     for (int a = 0; a < 3; a++) bi[a] = lat ? round(g->lo[a] / h) : 0;
-#define MK_SDF_P_(a, i) (lat ? (bi[a] + (double)(i)) * h : g->lo[a] + (i) * h)
     const int nx = g->n[0], ny = g->n[1], nz = g->n[2];
     const mk_sdf_lat_ L = {{nx, ny, nz}, lat, {g->lo[0], g->lo[1], g->lo[2]}, {bi[0], bi[1], bi[2]}, h};
     float *phi = malloc(sizeof *phi * N);
@@ -430,90 +541,7 @@ static inline int mk_sdf_grid_(const double *V, const int *T, int nt, int flags,
 #endif
         mk_bvh_free(&B);
     }
-    /* the sign: crossings of a ray along the first axis through each row (j, k), set off from the row's nodes by
-       fractions of h; each triangle adds its crossing to the rows its (y, z) box covers */
-    size_t ncr = 0, capc = 1 << 16;
-    mk_sdf_cross_ *cr = malloc(sizeof *cr * capc);
-    const double oy = 1.234567e-4 * h, oz = 2.345678e-4 * h;
-    for (int f = 0; f < nt && cr; f++) {
-        const double *A = V + 3 * (size_t)T[3 * (size_t)f], *B = V + 3 * (size_t)T[3 * (size_t)f + 1], *C = V + 3 * (size_t)T[3 * (size_t)f + 2];
-        const double ymn = fmin(A[1], fmin(B[1], C[1])), ymx = fmax(A[1], fmax(B[1], C[1])), zmn = fmin(A[2], fmin(B[2], C[2])), zmx = fmax(A[2], fmax(B[2], C[2]));
-        /* clamped before the conversion: a triangle may lie more than INT_MAX cells from a box's node 0 */
-        const int j0 = mk_sdf_ci_(ceil((ymn - oy - g->lo[1]) / h), 0, ny), j1 = mk_sdf_ci_(floor((ymx - oy - g->lo[1]) / h), -1, ny - 1);
-        const int k0 = mk_sdf_ci_(ceil((zmn - oz - g->lo[2]) / h), 0, nz), k1 = mk_sdf_ci_(floor((zmx - oz - g->lo[2]) / h), -1, nz - 1);
-        for (int k = k0; k <= k1 && cr; k++)
-            for (int j = j0; j <= j1; j++) {
-                const double y = MK_SDF_P_(1, j) + oy, z = MK_SDF_P_(2, k) + oz;
-                const double ay = A[1] - y, az = A[2] - z, by = B[1] - y, bz = B[2] - z, cy = C[1] - y, cz = C[2] - z;
-                const double w0 = by * cz - bz * cy, w1 = cy * az - cz * ay, w2 = ay * bz - az * by;
-                if (!((w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0))) continue;
-                const double s = w0 + w1 + w2;
-                if (s == 0) continue; /* the triangle seen edge-on */
-                if (ncr == capc) {
-                    mk_sdf_cross_ *c2 = realloc(cr, sizeof *cr * (capc *= 2));
-                    if (!c2) { free(cr), cr = NULL; break; }
-                    cr = c2;
-                }
-                cr[ncr].row = j + (int64_t)ny * k, cr[ncr].x = (w0 * A[0] + w1 * B[0] + w2 * C[0]) / s, ncr++;
-            }
-    }
-    if (!cr) { free(phi), memset(g, 0, sizeof *g); return -1; }
-    qsort(cr, ncr, sizeof *cr, mk_sdf_cmp_);
-    /* each row with crossings, cr[seg[s] .. seg[s + 1]), signed on its own; the rows odd on every ray then node by
-       node */
-    long nseg = 0;
-    for (size_t c = 0; c < ncr; c++) nseg += c == 0 || cr[c].row != cr[c - 1].row;
-    size_t *seg = malloc(sizeof *seg * ((size_t)nseg + 1));
-    signed char *st = malloc((size_t)nseg + 1);
-    if (!seg || !st) { free(seg), free(st), free(cr), free(phi), memset(g, 0, sizeof *g); return -1; }
-    for (size_t c = 0, s = 0; c < ncr; c++)
-        if (c == 0 || cr[c].row != cr[c - 1].row) seg[s++] = c;
-    seg[nseg] = ncr;
-    MK_OMP_(omp parallel if(nseg > 1))
-    {
-        mk_sdf_x_ *xs = NULL; /* each thread's own crossings buffer */
-        size_t capx = 0;
-        MK_OMP_(omp for schedule(dynamic, 16))
-        for (long s = 0; s < nseg; s++) st[s] = (signed char)mk_sdf_row_(V, T, nt, &L, cr + seg[s], (long)(seg[s + 1] - seg[s]), oy, oz, phi, &xs, &capx);
-        free(xs);
-    }
-    int bad = 0;
-    for (long s = 0; s < nseg; s++) bad |= st[s] < 0, g->reray += st[s] == 1, g->odd_rows += st[s] == 2;
-    int64_t *rows = bad ? NULL : malloc(sizeof *rows * (size_t)(g->odd_rows ? g->odd_rows : 1));
-    for (long s = 0, w = 0; rows && s < nseg; s++)
-        if (st[s] == 2) rows[w++] = cr[seg[s]].row;
-    free(seg), free(st), free(cr);
-    if (!rows) { free(phi), memset(g, 0, sizeof *g); return -1; }
-    const long nw = g->odd_rows * (long)nx; /* a node a block: each is O(triangles) */
-    MK_OMP_(omp parallel for schedule(dynamic, 1) if(nw > 1))
-    for (long q = 0; q < nw; q++) mk_sdf_wind_blk_(V, T, nt, &L, rows, phi, q, q + 1);
-    free(rows);
-    /* a node nearer the mesh than the rays' offset (4e-4 h; the offset is 2.7e-4 h) may lie on the other side of its
-       ray: a ray set off by 1/50 of its distance decides it, every point within that distance being on its side; the
-       winding number if that ray too is odd. Each such node on its own. */
-    long ncand = 0;
-    for (size_t id = 0; id < N; id++) ncand += (double)fabsf(phi[id]) < 4e-4 * h && phi[id] != 0 && !(MK_SDF_MUT145_);
-    if (ncand) {
-        size_t *cand = malloc(sizeof *cand * (size_t)ncand);
-        if (!cand) { free(phi), memset(g, 0, sizeof *g); return -1; }
-        for (size_t id = 0, c = 0; id < N; id++)
-            if ((double)fabsf(phi[id]) < 4e-4 * h && phi[id] != 0) cand[c++] = id;
-        MK_OMP_(omp parallel if(ncand > 1))
-        {
-            mk_sdf_x_ *xs = NULL;
-            size_t capx = 0;
-            MK_OMP_(omp for schedule(dynamic, 8))
-            for (long c = 0; c < ncand; c++)
-                if (mk_sdf_near_(V, T, nt, &L, cand[c], phi, &xs, &capx)) {
-                    MK_OMP_(omp atomic write)
-                    bad = 1;
-                }
-            free(xs);
-        }
-        free(cand);
-        if (bad) { free(phi), memset(g, 0, sizeof *g); return -1; }
-        g->near = ncand;
-    }
+    if (mk_sdf_sign_(V, T, nt, &L, N, phi, g)) { free(phi), memset(g, 0, sizeof *g); return -1; }
     /* MK_SDF_FILL: outside nodes not joined to the grid's faces through outside nodes are inside */
     if (flags & MK_SDF_FILL) {
         unsigned char *seen = calloc(N, 1);
@@ -544,8 +572,117 @@ static inline int mk_sdf_grid_(const double *V, const int *T, int nt, int flags,
         free(seen), free(qu);
     }
 #undef MK_SDF_ID_
-#undef MK_SDF_P_
     g->d = phi;
+    return 0;
+}
+
+/* The inside of a box's nodes without the distances: mk_sdf_vox_box. */
+typedef struct {
+    int n[3];            /* nodes along each axis */
+    double lo[3], h;     /* node (0, 0, 0), the spacing */
+    double in[6];        /* the mesh's box: lo x y z, hi x y z */
+    unsigned char *s;    /* n0 n1 n2 nodes, 1 inside, 0 outside, at index (k n1 + j) n0 + i (malloc'd: mk_sdf_vox_free) */
+    long odd_rows, reray, near; /* as in mk_sdf */
+} mk_sdf_vox;
+static inline void mk_sdf_vox_free(mk_sdf_vox *g) { free(g->s), memset(g, 0, sizeof *g); }
+/* the near nodes' distances for mk_sdf_vox_box: each triangle's exact distance on the nodes within e of its box (e no
+   more than two cells), the least kept, so every node nearer the mesh than e, and every node at computed distance 0,
+   holds the value mk_sdf_grid_'s band gives it (the least of the same distances, rounded once to float). Serial, in
+   triangle order. */
+static inline void mk_sdf_thin_(const double *V, const int *T, int nt, const mk_sdf_lat_ *L, float *phi, double e)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 931
+    e = 0; /* planted fault 931: only the nodes inside a triangle's box */
+#endif
+    for (int f = 0; f < nt; f++) {
+        double mn[3], mx[3];
+        int i0[3], i1[3];
+        for (int a = 0; a < 3; a++) {
+            const double v0 = V[3 * (size_t)T[3 * (size_t)f] + a], v1 = V[3 * (size_t)T[3 * (size_t)f + 1] + a], v2 = V[3 * (size_t)T[3 * (size_t)f + 2] + a];
+            mn[a] = fmin(v0, fmin(v1, v2)) - e, mx[a] = fmax(v0, fmax(v1, v2)) + e;
+            i0[a] = mk_sdf_ci_(ceil((mn[a] - L->lo[a]) / L->h) - 1, 0, L->n[a]), i1[a] = mk_sdf_ci_(floor((mx[a] - L->lo[a]) / L->h) + 1, -1, L->n[a] - 1);
+        }
+        for (int k = i0[2]; k <= i1[2]; k++) {
+            const double z = mk_sdf_p_(L, 2, k);
+            if (z < mn[2] || z > mx[2]) continue;
+            for (int j = i0[1]; j <= i1[1]; j++) {
+                const double y = mk_sdf_p_(L, 1, j);
+                if (y < mn[1] || y > mx[1]) continue;
+                for (int i = i0[0]; i <= i1[0]; i++) {
+                    const double p[3] = {mk_sdf_p_(L, 0, i), y, z};
+                    if (p[0] < mn[0] || p[0] > mx[0]) continue;
+                    const double d = mk_sdf_tri_(V, T, f, p);
+                    const size_t id = mk_sdf_id_(L, i, j, k);
+#if defined(MK_MUTATE) && MK_MUTATE == 935
+                    phi[id] = (float)d; /* planted fault 935: the last triangle's distance, not the least */
+#else
+                    if (d < (double)phi[id]) phi[id] = (float)d;
+#endif
+                }
+            }
+        }
+    }
+}
+static inline void mk_sdf_big_blk_(float *phi, float big, long n0, long n1) { for (long i = n0; i < n1; i++) phi[i] = big; }
+static inline void mk_sdf_in_blk_(const float *phi, unsigned char *s, long n0, long n1)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 932
+    for (long i = n0; i < n1; i++) s[i] = phi[i] <= 0; /* planted fault 932: a node on the mesh (distance 0) inside */
+#else
+    for (long i = n0; i < n1; i++) s[i] = phi[i] < 0;
+#endif
+}
+/* mk_sdf_mesh_box's inside, without its distances: s is 1 exactly where mk_sdf_mesh_box, given the same mesh, h, box
+   and flags, gives a distance below 0 (a node on the mesh, at distance 0, is outside), and odd_rows, reray and near are
+   its counts, whenever h is at least 2^-140 (about 7e-43) and no coordinate of the mesh or the box is past 2^49 h.
+   Below 2^-140 a node nearer the mesh than 2^-150 but farther than 1e-3 h, whose distance there rounds to float zero
+   (-0 inside), is signed by its ray here: 1 inside where mk_sdf_mesh_box holds -0. Past 2^49 h a distance can round to
+   0 more than two cells from the mesh: s can then be 1 where it holds -0 and the counts can differ. The signs come from
+   the same steps: each row's parity, the second rays and winding numbers of odd rows, and the own rays of the nodes
+   nearer the mesh than 4e-4 h. Those nodes need their distance, which is taken only on the nodes within e of each
+   triangle's box: 1e-3 h, or where larger 2^-48 of the largest coordinate of the mesh and the box (twice mk_geom's
+   rounding slack; far from 0 a node a fraction of h off the mesh can be at computed distance 0, -0 inside), the same
+   nodes as 1e-3 h within 2^38 h of 0. Not the two-cell band, and no sweeps: the cost is about that of the sign alone.
+   MK_SDF_EXACT changes no sign, so it is taken and does nothing; MK_SDF_FILL is refused, as there. Returns 0, or -1
+   with *g zeroed for what mk_sdf_mesh_box refuses, or no memory. Free g with mk_sdf_vox_free. */
+static inline int mk_sdf_vox_box(const double *V, int nv, const int *T, int nt, double h, const double box[6], int flags, mk_sdf_vox *g)
+{
+    memset(g, 0, sizeof *g);
+    mk_sdf w;
+    size_t N;
+    double extra;
+#if defined(MK_MUTATE) && MK_MUTATE == 933
+    flags &= ~MK_SDF_FILL; /* planted fault 933: MK_SDF_FILL taken and ignored */
+#endif
+    if (mk_sdf_box_nodes_(V, nv, T, nt, h, box, flags, &w, &N, &extra)) return -1;
+    const int lat = flags & MK_SDF_LATTICE;
+    double bi[3];
+#if defined(MK_MUTATE) && MK_MUTATE == 936
+    for (int a = 0; a < 3; a++) bi[a] = 0; /* planted fault 936: lattice nodes counted from 0 */
+#else
+    for (int a = 0; a < 3; a++) bi[a] = lat ? round(w.lo[a] / h) : 0;
+#endif
+    const mk_sdf_lat_ L = {{w.n[0], w.n[1], w.n[2]}, lat, {w.lo[0], w.lo[1], w.lo[2]}, {bi[0], bi[1], bi[2]}, h};
+    float *phi = malloc(sizeof *phi * N);
+    unsigned char *s = malloc(N);
+    if (!phi || !s) { free(phi), free(s); return -1; }
+    const float BIG = (float)(((double)w.n[0] + w.n[1] + w.n[2]) * h + extra); /* above any node's 4e-4 h */
+    MK_PAR_FOR_((long)N, n0, n1, mk_sdf_big_blk_(phi, BIG, n0, n1));
+    double X = 0; /* the largest coordinate, of the mesh's vertices and the box's corners */
+    for (size_t q = 0; q < 3 * (size_t)nv; q++) X = fmax(X, fabs(V[q]));
+    for (int a = 0; a < 6; a++) X = fmax(X, fabs(box[a]));
+#if defined(MK_MUTATE) && MK_MUTATE == 1002
+    X = 0; /* planted fault 1002: the near nodes only within 1e-3 h, however far from 0 */
+#endif
+    mk_sdf_thin_(V, T, nt, &L, phi, fmax(1e-3 * h, 0x1p-48 * X));
+    if (mk_sdf_sign_(V, T, nt, &L, N, phi, &w)) { free(phi), free(s); return -1; }
+    MK_PAR_FOR_((long)N, n0, n1, mk_sdf_in_blk_(phi, s, n0, n1));
+    free(phi);
+    for (int a = 0; a < 3; a++) g->n[a] = w.n[a], g->lo[a] = w.lo[a], g->in[a] = w.in[a], g->in[3 + a] = w.in[3 + a];
+    g->h = h, g->s = s;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 934) /* planted fault 934: the counts not passed on */
+    g->odd_rows = w.odd_rows, g->reray = w.reray, g->near = w.near;
+#endif
     return 0;
 }
 /* The distance at p by trilinear interpolation, p clamped to the grid's box. NaN for a NaN coordinate or a grid with no

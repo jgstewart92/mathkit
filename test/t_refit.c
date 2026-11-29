@@ -4,7 +4,16 @@
    source (both pieces kept) and two overlapping balls (UNION solid, PARITY hollow at the overlap); a hollow ball's
    cavity (dropped, or kept on request); an open obstacle through a ball (clear on both sides, nothing taken as inside
    it); a first build in contact and the wider gap after it; a target volume, never passed; the budget's h against its
-   formula; refusals; with OpenMP, the same bytes at 1, 2 and 12 threads. Writes OBJ files for meshcheck. */
+   formula; refusals; with OpenMP, the same bytes at 1, 2 and 12 threads. Writes OBJ files for meshcheck. Then the
+   target edge, after every row above (whose output it leaves as it was): its defaults; a ball alone at the part's own
+   edge (2 V / A) and at a given one, against its equivalent edge, longest edge and volume; the vertex count alone with
+   edge_long 4; the part's edge within its bounds, an open sheet's at edge_lo with the build's own edges bounded too; the
+   distance bound by brute force; a ball cut clear of another (clear by brute force, the second decimation's bound), and
+   the build itself, byte for byte, when the decimated surface is in contact; an edge under the build's own; edge 0 as
+   before whatever the other fields hold; a build in contact left alone; a ring and its mirror image; a target volume
+   too; refusals; the bound by brute force in long double on tetrahedra whose raw builds are full of needles to the
+   decimator (never MET past it, and MET without the clean-up); the bound's own check on sheets; with OpenMP, the same
+   bytes at 1, 2 and 12 threads. */
 #include "../include/mk_refit.h"
 #include "t.h"
 #include "tmesh.h"
@@ -41,6 +50,85 @@ static double gapbf(const double *V, int nv, const double *W, const int *T, int 
     p = (const unsigned char *)m->T;
     for (size_t i = 0; i < 12 * (size_t)m->nt; i++) h = (h ^ p[i]) * 1099511628211u;
     return h;
+}
+/* a mesh's area, its equivalent edge sqrt(4 A / (sqrt 3 F)) (the side of an equilateral face of the mean area), its
+   longest edge, and the farthest of P's vertices from its surface (brute force) */
+static double area_of(const double *V, const int *T, int nt)
+{
+    double a = 0;
+    for (int t = 0; t < nt; t++) {
+        const double *p = V + 3 * T[3 * t], *q = V + 3 * T[3 * t + 1], *r = V + 3 * T[3 * t + 2];
+        const double u[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]}, w[3] = {r[0] - p[0], r[1] - p[1], r[2] - p[2]};
+        const double x = u[1] * w[2] - u[2] * w[1], y = u[2] * w[0] - u[0] * w[2], z = u[0] * w[1] - u[1] * w[0];
+        a += 0.5 * sqrt(x * x + y * y + z * z);
+    }
+    return a;
+}
+static double eqedge(const mk_gmesh *m) { return sqrt(4 * area_of(m->V, m->T, m->nt) / (sqrt(3.0) * m->nt)); }
+static double longest(const mk_gmesh *m)
+{
+    double l = 0;
+    for (int t = 0; t < m->nt; t++)
+        for (int k = 0; k < 3; k++) {
+            const double *a = m->V + 3 * m->T[3 * t + k], *b = m->V + 3 * m->T[3 * t + (k + 1) % 3];
+            l = fmax(l, sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])));
+        }
+    return l;
+}
+static double farthest(const mk_gmesh *P, const mk_gmesh *m)
+{
+    double g = 0;
+    for (int i = 0; i < P->nv; i++) {
+        double d = INFINITY;
+        for (int t = 0; t < m->nt; t++) {
+            double w[3], q[3];
+            d = fmin(d, mk_closest_pt_tri(P->V + 3 * i, m->V + 3 * m->T[3 * t], m->V + 3 * m->T[3 * t + 1], m->V + 3 * m->T[3 * t + 2], w, q));
+        }
+        g = fmax(g, d);
+    }
+    return sqrt(g);
+}
+/* the same in long double and without mk_geom: the plane where p projects inside the face, else the nearest of its
+   three edges */
+static long double seg2l(const long double *p, const long double *a, const long double *b)
+{
+    long double e[3], w[3], ee = 0, we = 0, s = 0;
+    for (int k = 0; k < 3; k++) e[k] = b[k] - a[k], w[k] = p[k] - a[k], ee += e[k] * e[k], we += w[k] * e[k];
+    const long double t = ee > 0 ? fminl(1, fmaxl(0, we / ee)) : 0;
+    for (int k = 0; k < 3; k++) s += (w[k] - t * e[k]) * (w[k] - t * e[k]);
+    return s;
+}
+static long double tri2l(const double *pd, const double *ad, const double *bd, const double *cd)
+{
+    long double p[3], x[3][3], n[3], e[3][3], nn = 0, best;
+    for (int k = 0; k < 3; k++) p[k] = pd[k], x[0][k] = ad[k], x[1][k] = bd[k], x[2][k] = cd[k];
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 3; k++) e[i][k] = x[(i + 1) % 3][k] - x[i][k];
+    for (int k = 0; k < 3; k++) n[k] = e[0][(k + 1) % 3] * e[1][(k + 2) % 3] - e[0][(k + 2) % 3] * e[1][(k + 1) % 3], nn += n[k] * n[k];
+    best = fminl(seg2l(p, x[0], x[1]), fminl(seg2l(p, x[1], x[2]), seg2l(p, x[2], x[0])));
+    int in = nn > 0;
+    for (int i = 0; i < 3 && in; i++) { /* p on the inner side of each edge: (e_i x (p - x_i)) . n >= 0 */
+        long double w[3], c[3], s = 0;
+        for (int k = 0; k < 3; k++) w[k] = p[k] - x[i][k];
+        for (int k = 0; k < 3; k++) c[k] = e[i][(k + 1) % 3] * w[(k + 2) % 3] - e[i][(k + 2) % 3] * w[(k + 1) % 3], s += c[k] * n[k];
+        in = s >= 0;
+    }
+    if (in) {
+        long double h = 0;
+        for (int k = 0; k < 3; k++) h += n[k] * (p[k] - x[0][k]);
+        best = fminl(best, h * h / nn);
+    }
+    return best;
+}
+static double farthestl(const mk_gmesh *P, const mk_gmesh *m)
+{
+    long double g = 0;
+    for (int i = 0; i < P->nv; i++) {
+        long double d = INFINITY;
+        for (int t = 0; t < m->nt; t++) d = fminl(d, tri2l(P->V + 3 * i, m->V + 3 * m->T[3 * t], m->V + 3 * m->T[3 * t + 1], m->V + 3 * m->T[3 * t + 2]));
+        g = fmaxl(g, d);
+    }
+    return (double)sqrtl(g);
 }
 /* an open square sheet in the plane z = z0, side L about (cx, cy), n x n quads */
 static void sheet(tm_mesh *m, double cx, double cy, double z0, double L, int n)
@@ -404,6 +492,214 @@ int main(int argc, char **argv)
         tm_free(&Ov);
     }
 #endif
+    { /* the target edge: edge 0 leaves the result as built; a positive edge, or MK_REFIT_EDGE_PART (2 V / A of the source
+         within [edge_lo, edge_hi]), decimates a clear build on toward it, the result judged by the same checks */
+        mk_refit_opts d3;
+        mk_refit_defaults(&d3, 1e-3);
+        CHECK(d3.edge == 0 && fabs(d3.edge_lo / 0.2e-3 - 1) < 1e-15 && fabs(d3.edge_hi / 2e-3 - 1) < 1e-15 && d3.edge_dist == 0.2 && d3.edge_long == 1.5 && d3.edge_margin == 0.9 && MK_REFIT_EDGE_PART == -1,
+              "target edge defaults in metres: edge 0 (none), edge_lo %g, edge_hi %g, edge_dist %g, edge_long %g, edge_margin %g", d3.edge_lo, d3.edge_hi, d3.edge_dist, d3.edge_long, d3.edge_margin);
+        const double va = tm_volume(A.V, A.T, A.nt), tau = 2 * va / area_of(A.V, A.T, A.nt), Ep = fmin(fmax(tau, 0.2), 2);
+        mk_refit_opts e = o, f0;
+        mk_gmesh m, f;
+        mk_refit_report r, rf;
+        e.edge = MK_REFIT_EDGE_PART;
+        int s = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e, &m, &r);
+        double q = eqedge(&m), lg = longest(&m);
+        CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_MET && clean(&m) && fabs(r.edge / Ep - 1) < 1e-12 && q > 0.85 * Ep && q < 1.05 * Ep && lg <= 1.5 * r.edge * (1 + 1e-9) &&
+                  r.edge_fine < 0.6 * Ep && fabs(r.edge_out / q - 1) < 1e-12 && fabs(r.edge_bound / (0.2 * r.edge) - 1) < 1e-15,
+              "a ball of radius 1 alone, the edge from the part: E %.4f (2 V / A %.4f), MET, closed; equivalent edge %.4f (reported %.4f; the build's %.4f), longest %.4f (at most 1.5 E), %d faces, within %.4f (0.2 E)", r.edge, tau, q,
+              r.edge_out, r.edge_fine, lg, m.nt, r.edge_bound);
+        CHECK(r.vol_out < r.vol_fine && r.vol_out > 0.8 * r.vol_fine && fabs(r.vol_out / tm_volume(m.V, m.T, m.nt) - 1) < 1e-9, "its volume %.4f against the build's %.4f (%.1f %%: faces cut inside a round part)", r.vol_out, r.vol_fine,
+              100 * (r.vol_out / r.vol_fine - 1));
+        mk_gmesh_free(&m);
+        e.edge = 0.4;
+        s = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e, &m, &r), q = eqedge(&m);
+        CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_MET && clean(&m) && r.edge == 0.4 && q > 0.85 * 0.4 && q < 1.05 * 0.4, "the same ball, an edge of 0.4 given: MET, closed, equivalent edge %.4f, %d faces", q, m.nt);
+        mk_gmesh_free(&m);
+        { /* with edge_long 4 nothing but the vertex count stops it: 2 A / (sqrt 3 E^2) + 2 vertices, so F = 4 A / (sqrt 3 E^2) */
+            mk_refit_opts e4 = e;
+            e4.edge_long = 4;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e4, &m, &r), q = eqedge(&m);
+            mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &o, &f, &rf); /* the build it starts from: 1.6 caps nothing under maxedge 1.5 */
+            const double want = 2 * area_of(f.V, f.T, f.nt) / (sqrt(3.0) * 0.4 * 0.4) + 2;
+            CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_MET && clean(&m) && q > 0.95 * 0.4 && q < 1.05 * 0.4 && m.nv <= (int)ceil(want) && m.nv >= (int)ceil(want) - 2,
+                  "edge 0.4 with edge_long 4: the vertex count alone stops it, %d vertices for 2 A / (sqrt 3 E^2) + 2 = %.2f, equivalent edge %.4f", m.nv, want, q);
+            mk_gmesh_free(&m), mk_gmesh_free(&f);
+        }
+        { /* the part's edge kept within its bounds; an open source has no volume, so its edge is edge_lo */
+            tm_mesh Sh = {0};
+            sheet(&Sh, 0, 0, 0, 2, 8);
+            mk_refit_report r1, r2, r3;
+            e.edge = MK_REFIT_EDGE_PART, e.edge_hi = 0.5;
+            const int s1 = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e, &m, &r1);
+            mk_gmesh_free(&m);
+            e.edge_hi = 2, e.edge_lo = 0.8;
+            const int s2 = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e, &m, &r2);
+            mk_gmesh_free(&m);
+            e.edge_lo = 0.2;
+            const int s3 = mk_refit(Sh.V, Sh.nv, Sh.T, Sh.nt, NULL, 0, &e, &m, &r3);
+            lg = longest(&m);
+            CHECK(s1 == MK_REFIT_OK && s2 == MK_REFIT_OK && s3 == MK_REFIT_OK && r1.edge == 0.5 && r2.edge == 0.8 && r3.edge == 0.2 && r1.edge_status == MK_REFIT_EDGE_MET && r2.edge_status == MK_REFIT_EDGE_MET && clean(&m) &&
+                      (r3.edge_status == MK_REFIT_EDGE_MET || r3.edge_status == MK_REFIT_EDGE_COARSE) && lg <= 1.5 * 0.2 * (1 + 1e-9),
+                  "the part's edge within its bounds: %.2f under edge_hi 0.5, %.2f over edge_lo 0.8 (2 V / A %.4f); an open sheet's (no volume) %.2f, status %d, its longest edge %.4f (at most 1.5 E: the build's own decimation bounded too)",
+                  r1.edge, r2.edge, tau, r3.edge, r3.edge_status, lg);
+            mk_gmesh_free(&m), tm_free(&Sh);
+        }
+        { /* the decimation's distance bound holds: every vertex of the build within edge_dist E of the result */
+            e = o, e.edge = 1.0, e.edge_dist = 0.05;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e, &m, &r);
+            mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &o, &f, &rf); /* the build: the cap 1.5 E is not under maxedge 1.5 */
+            const double far = farthest(&f, &m);
+            q = eqedge(&m);
+            CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_MET && clean(&m) && far <= 0.05 * (1 + 1e-9) && q < 0.8 && r.edge_bound == 0.05 && fabs(r.edge_fine / eqedge(&f) - 1) < 1e-12,
+                  "an edge of 1 with edge_dist 0.05: the build's vertices at most %.5f from the result (bound 0.05), so it stops short: equivalent edge %.4f, %d faces", far, q, m.nt);
+            mk_gmesh_free(&m), mk_gmesh_free(&f);
+        }
+        { /* in a room: the ball cut clear of the ball it overlaps; the first decimation comes within gap_ok of it, the
+             second (dist edge_margin of the build's gap over gap_ok) is clear */
+            e = o, e.edge = MK_REFIT_EDGE_PART;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &e, &m, &r);
+            const double g = fmin(gapbf(m.V, m.nv, Bm.V, Bm.T, Bm.nt), gapbf(Bm.V, Bm.nv, m.V, m.T, m.nt));
+            CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_MET && clean(&m) && g >= o.gap_ok && r.least_gap >= o.gap_ok && r.least_gap <= g + 1e-12 && r.contacts == 0 &&
+                      fabs(r.edge_bound - e.edge_margin * (r.gap_fine - e.gap_ok)) < 1e-15 && r.edge_out > r.edge_fine,
+                  "a ball cut clear of another, the edge from the part: MET at the second decimation (within %.4f, 0.9 of the build's gap %.4f over 0.05), clear: least gap %.4f (brute force %.4f), equivalent edge %.4f (the build's %.4f, E %.4f), %d faces",
+                  r.edge_bound, r.gap_fine, r.least_gap, g, r.edge_out, r.edge_fine, r.edge, m.nt);
+            mk_gmesh_free(&m);
+            /* with no second decimation the first is in contact, so the result is the build itself: the same bytes as the
+               build alone at maxedge edge_long E */
+            e.edge_margin = 0;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &e, &m, &r);
+            f0 = o, f0.maxedge = 1.5 * r.edge;
+            mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &f0, &f, &rf);
+            CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_FINER && r.edge_fail == MK_REFIT_CONTACT && hashm(&m) == hashm(&f) && r.vol_out == rf.vol_out && r.least_gap == rf.least_gap && r.edge_out == r.edge_fine,
+                  "edge_margin 0: the decimated surface in contact (status %d), so the finer one is the result, the same bytes as the build at maxedge 1.5 E (%016llx), least gap %.4f", r.edge_fail, (unsigned long long)hashm(&m), r.least_gap);
+            mk_gmesh_free(&m), mk_gmesh_free(&f);
+        }
+        { /* an edge under the build's own: nothing to decimate, the build as it is */
+            e = o, e.edge = 0.03;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &e, &m, &r);
+            f0 = o, f0.maxedge = 1.5 * 0.03;
+            mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &f0, &f, &rf);
+            CHECK(s == MK_REFIT_OK && r.edge_status == MK_REFIT_EDGE_COARSE && hashm(&m) == hashm(&f) && r.edge_fine > 0.03, "an edge of 0.03 under the build's %.4f: COARSE, the build at maxedge 1.5 E as it is (the same bytes)", r.edge_fine);
+            mk_gmesh_free(&m), mk_gmesh_free(&f);
+        }
+        { /* edge 0: the result as before, whatever the other target fields hold */
+            e = o, e.edge_lo = 0.3, e.edge_hi = 0.4, e.edge_dist = 0.05, e.edge_long = 3, e.edge_margin = 0.2;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &e, &m, &r);
+            mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &o, &f, &rf);
+            CHECK(s == MK_REFIT_OK && hashm(&m) == hashm(&f) && r.edge_status == MK_REFIT_EDGE_OFF && r.edge == 0 && r.edge_out == r.edge_fine && fabs(r.edge_out / eqedge(&m) - 1) < 1e-12 && r.vol_fine == r.vol_out &&
+                      r.gap_fine == r.least_gap && r.edge_bound == 0 && r.edge_fail == 0,
+                  "edge 0 with the other target fields changed: the same bytes as the defaults' (%016llx), OFF, equivalent edge %.4f reported", (unsigned long long)hashm(&m), r.edge_out);
+            mk_gmesh_free(&m), mk_gmesh_free(&f);
+        }
+        { /* a build in contact is not decimated on */
+            mk_refit_opts oc = o;
+            oc.gap = 0, oc.gap_h = 0, oc.dec_h = 0, oc.tries = 1;
+            e = oc, e.edge = MK_REFIT_EDGE_PART;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &e, &m, &r);
+            mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &oc, &f, &rf);
+            CHECK(s == MK_REFIT_CONTACT && r.edge_status == MK_REFIT_EDGE_OFF && hashm(&m) == hashm(&f), "a build in contact (one try, no clearance): CONTACT, not decimated on (OFF), the same bytes");
+            mk_gmesh_free(&m), mk_gmesh_free(&f);
+        }
+        { /* a ring and its mirror image: the same edge, the same faces within 5 % */
+            tm_mesh Ra = {0}, Rb = {0};
+            tm_torus(&Ra, 1.5, 0.4, 48, 16), tm_torus(&Rb, 1.5, 0.4, 48, 16);
+            for (int i = 0; i < Ra.nv; i++) Ra.V[3 * i] += 0.37, Ra.V[3 * i + 1] += 0.11, Ra.V[3 * i + 2] += 0.05, Rb.V[3 * i] = -Ra.V[3 * i], Rb.V[3 * i + 1] = Ra.V[3 * i + 1], Rb.V[3 * i + 2] = Ra.V[3 * i + 2];
+            for (int t = 0; t < Rb.nt; t++) { const int x = Rb.T[3 * t + 1]; Rb.T[3 * t + 1] = Rb.T[3 * t + 2], Rb.T[3 * t + 2] = x; }
+            e = o, e.edge = MK_REFIT_EDGE_PART;
+            mk_refit_report ra, rb;
+            const int sa = mk_refit(Ra.V, Ra.nv, Ra.T, Ra.nt, NULL, 0, &e, &m, &ra), sb = mk_refit(Rb.V, Rb.nv, Rb.T, Rb.nt, NULL, 0, &e, &f, &rb);
+            CHECK(sa == MK_REFIT_OK && sb == MK_REFIT_OK && ra.edge_status == MK_REFIT_EDGE_MET && rb.edge_status == MK_REFIT_EDGE_MET && clean(&m) && clean(&f) && fabs((double)m.nt / f.nt - 1) < 0.05 && fabs(ra.edge_out / rb.edge_out - 1) < 0.03,
+                  "a ring and its mirror image: %d and %d faces (the builds %.4f and %.4f apart in equivalent edge), equivalent edges %.4f and %.4f at E %.4f", m.nt, f.nt, ra.edge_fine, rb.edge_fine, ra.edge_out, rb.edge_out, ra.edge);
+            mk_gmesh_free(&m), mk_gmesh_free(&f), tm_free(&Ra), tm_free(&Rb);
+        }
+        { /* a target volume as well: grown toward it, never past it, decimated on at each clear try */
+            e = o, e.edge = MK_REFIT_EDGE_PART, e.target = va;
+            s = mk_refit(A.V, A.nv, A.T, A.nt, &ob, 1, &e, &m, &r);
+            CHECK(s == MK_REFIT_OK && clean(&m) && r.vol_out <= va * 1.0001 && r.grow > 0 && r.edge_status == MK_REFIT_EDGE_MET && fabs(r.vol_out / tm_volume(m.V, m.T, m.nt) - 1) < 1e-9,
+                  "with a target volume %.4f too: grown %.3f in %d tries, volume %.4f, decimated (equivalent edge %.4f)", va, r.grow, r.tries, r.vol_out, r.edge_out);
+            mk_gmesh_free(&m);
+        }
+        { /* refusals of the target fields */
+            mk_refit_opts bad;
+            int n = 0, k = 0;
+#define REFE(field, value) (bad = o, bad.edge = MK_REFIT_EDGE_PART, field = (value), k++, n += mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &bad, &m, &r) == -1 && m.nt == 0 && m.V == NULL)
+            REFE(bad.edge, -0.5), REFE(bad.edge, NAN), REFE(bad.edge, INFINITY), REFE(bad.edge_lo, 0), REFE(bad.edge_hi, 0.1), REFE(bad.edge_hi, INFINITY), REFE(bad.edge_dist, NAN), REFE(bad.edge_dist, -1),
+                REFE(bad.edge_long, -1), REFE(bad.edge_margin, 1.5), REFE(bad.edge_margin, NAN);
+#undef REFE
+            bad = o, bad.edge_lo = NAN, bad.edge_dist = -1; /* edge 0: the target fields not read */
+            const int s0 = mk_refit(A.V, A.nv, A.T, A.nt, NULL, 0, &bad, &m, &r);
+            CHECK(n == k && s0 == MK_REFIT_OK, "target edge refusals: %d of %d (edge -0.5, NaN, INFINITY; edge_lo 0; edge_hi under edge_lo, INFINITY; edge_dist NaN, -1; edge_long -1; edge_margin 1.5, NaN); edge 0 reads none of them (%d)", n, k, s0);
+            mk_gmesh_free(&m);
+        }
+        { /* the bound against the build by brute force in long double, where mk_decimate's needle clean-up would break it: a
+             tetrahedron's raw build (no decimation of its own, h 0.2) in units of which one millimetre is 20 or 50, so the
+             decimator's needle height (0.001 mm) is a tenth or a quarter of h: 4 to 61 % of the build's faces are needles;
+             five placements, the bound 0.001 E and 0.00001 E */
+            static const int tet[12] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+            static const double tv[12] = {.6, .4, .4, 1.8, .4, .4, .6, 1.6, .4, .6, .4, 1.6};
+            const double shift[5] = {.0001, .001, .017, .047, .1}, mmv[2] = {20, 50}, fr[2] = {.001, .00001};
+            int n = 0, met = 0, kept = 0, fewer = 0;
+            double worst = 0, wb = 0;
+            for (int u = 0; u < 2; u++)
+                for (int c = 0; c < 5; c++) {
+                    double W[12];
+                    for (int j = 0; j < 12; j++) W[j] = tv[j] + shift[c] * (1 + .53 * (j % 3));
+                    mk_refit_opts ot;
+                    mk_refit_defaults(&ot, mmv[u]);
+                    ot.h = .2, ot.vmin = 0, ot.thin = 0, ot.dec_h = 0;
+                    mk_refit(W, 4, tet, 4, NULL, 0, &ot, &f, &rf); /* the build: no decimation, so no edge cap either */
+                    for (int i = 0; i < 2; i++) {
+                        ot.edge = .6, ot.edge_dist = fr[i], ot.edge_long = 3;
+                        s = mk_refit(W, 4, tet, 4, NULL, 0, &ot, &m, &r);
+                        const double d = farthestl(&f, &m);
+                        n++;
+                        if (r.edge_status == MK_REFIT_EDGE_MET) {
+                            const int in = s == MK_REFIT_OK && clean(&m) && d <= r.edge_bound && r.edge_bound == fr[i] * .6;
+                            kept += in, met += in, fewer += m.nv < f.nv;
+                            if (d / r.edge_bound > worst) worst = d / r.edge_bound, wb = r.edge_bound;
+                        } else
+                            kept += r.edge_status == MK_REFIT_EDGE_FINER && r.edge_fail == MK_REFIT_FAR && hashm(&m) == hashm(&f);
+                        mk_gmesh_free(&m);
+                    }
+                    mk_gmesh_free(&f);
+                }
+            CHECK(kept == n, "never past its bound: %d of %d tetrahedra (one mm 20 and 50 units, h 0.2, no decimation of their own) MET within edge_bound of their build by brute force, or FINER (MK_REFIT_FAR) with the build's bytes; the farthest %.3g of its bound %.3g", kept, n, worst, wb);
+            CHECK(met == n && fewer == n, "their bound kept, the decimation without the clean-up: MET within it %d of %d, each with fewer vertices than its build (%d)", met, n, fewer);
+        }
+        { /* the check itself (1: a vertex past the bound): a sheet's vertices against a surface 0.25 over it */
+            tm_mesh Sh = {0}, Up = {0}, Pt = {0};
+            sheet(&Sh, 0, 0, 0, 2, 4), sheet(&Up, 0, 0, 0.25, 2, 1), sheet(&Pt, 0, 0, 0.25, 0.2, 1);
+            mk_gmesh a = {Sh.V, Sh.T, Sh.nv, Sh.nt, NULL}, b = {Up.V, Up.T, Up.nv, Up.nt, NULL}, p = {Pt.V, Pt.T, Pt.nv, Pt.nt, NULL};
+            const int k0 = mk_refit_far_(&a, &b, 0.26), k1 = mk_refit_far_(&a, &b, 0.24), k2 = mk_refit_far_(&a, &b, 0.25), k3 = mk_refit_far_(&a, &b, 0);
+            const int k4 = mk_refit_far_(&a, &p, 0.26), k5 = mk_refit_far_(&p, &a, 0.26);
+            Sh.V[3 * (Sh.nv - 1) + 2] = -0.6; /* the last vertex 0.85 from the surface, the others 0.25 */
+            const int k6 = mk_refit_far_(&a, &b, 0.5);
+            CHECK(k0 == 0 && k1 == 1 && k2 == 1 && k3 == 0 && k4 == 1 && k5 == 0 && k6 == 1,
+                  "the bound's check: a sheet 0.25 under a surface within 0.26 (%d), not 0.24 (%d), not exactly 0.25 (%d: the rounding counted against it), no bound 0 (%d); not within 0.26 of a patch over its middle (%d), which is of it (%d); the last vertex 0.85 off, not within 0.5 (%d)",
+                  k0, k1, k2, k3, k4, k5, k6);
+            tm_free(&Sh), tm_free(&Up), tm_free(&Pt);
+        }
+#ifdef _OPENMP
+        { /* the same bytes at 1, 2 and 12 threads, decimated on */
+            tm_mesh Ov = {0};
+            const double ca[3] = {0, 0, 0}, cc[3] = {1.2, 0.3, 0};
+            tm_sphere(&Ov, R, ca, 4), tm_sphere(&Ov, 0.7, cc, 4);
+            e = o, e.h = 0.03, e.edge = MK_REFIT_EDGE_PART;
+            uint64_t hs[3];
+            int st[3];
+            const int nth[3] = {1, 2, 12};
+            for (int i = 0; i < 3; i++) {
+                omp_set_num_threads(nth[i]);
+                mk_refit(Ov.V, Ov.nv, Ov.T, Ov.nt, &ob, 1, &e, &m, &r);
+                hs[i] = hashm(&m), st[i] = r.edge_status;
+                mk_gmesh_free(&m);
+            }
+            CHECK(hs[0] == hs[1] && hs[0] == hs[2] && st[0] == MK_REFIT_EDGE_MET && st[1] == st[0] && st[2] == st[0], "decimated on: the same bytes at 1, 2 and 12 threads (%016llx), MET", (unsigned long long)hs[0]);
+            tm_free(&Ov);
+        }
+#endif
+    }
     mk_refit_obj_free(&ob), mk_refit_obj_free(&oa), tm_free(&A), tm_free(&Bm);
     return wrong;
 }

@@ -15,9 +15,11 @@
    The grid: nx x ny cells, x fastest in memory: cell (x, y) is index y nx + x, the kit's own order (mk_edt.h's grids are
    z fastest: this grid is its mk_edt3_f32(D, 1, ny, nx), the same memory). Coordinates are in cells: cell (x, y) has its
    centre at (x, y) and covers [x - 1/2, x + 1/2] x [y - 1/2, y + 1/2]. A grid with y fastest goes in with nx and ny
-   swapped and every x and y swapped: its paths are the mirror images, though among paths of equal cost the tie rule
-   may choose another. The grid's edge is not a wall (no clearance is kept from it; block a border to make one), and
-   paths stay inside it.
+   swapped and every x and y swapped (its costs too): a search there gives the same return and cost, its path the
+   mirror image, though among paths of equal cost the tie rule may choose another. This holds for ends in the margin
+   too (below), whenever r (1 + soft_band) is under 4095 cells (d2 is exact under 2^24; past it the two images may
+   round it apart). The grid's edge is not a wall (no clearance is kept from it; block a border to make one), and paths
+   stay inside it.
 
    Clearance. A free cell's clearance is sqrt(d2) - 1/2, d2 mk_edt3_f32's squared distance from its centre to the
    nearest wall cell's centre: the distance to the side of that wall cell, exact where the side faces the cell squarely
@@ -48,11 +50,14 @@
    least g. The path and its waypoints are the same bytes on every run and machine (wlength alone goes through the C
    library's hypot).
 
-   A start or a goal in the margin: from it the walker backs out along the steepest ascent of d2, each step to the
-   neighbour of greatest d2 above its own (walls and refused diagonal steps excluded; of equal d2 an orthogonal step
-   first, then the lowest index), until a kept cell; the cells of that chain are walked in this search only, the goal's
-   chain toward the goal. A chain that ends in a local maximum of d2 inside the margin (a corridor narrower than 2 r)
-   leaves no way out, and the search returns MK_PATH_NONE.
+   A start or a goal in the margin: from it the walker backs out along every branch of steepest ascent of d2, each step
+   to every neighbour of the greatest d2 above its own (walls and refused diagonal steps excluded; neighbours of equal
+   d2 all taken, orthogonal or diagonal), each branch until a kept cell. The cells of every branch are walked in this
+   search only (the goal's toward the goal), so the search leaves by whichever exit costs least, and which cells they
+   are depends on d2, r and the walls, not on the cells' order in memory: the mirror image walks the mirror's cells.
+   Branches that all end in local maxima of d2 inside the margin (a corridor narrower than 2 r) leave no way out to the
+   kept cells, even where a rise that is not the steepest would lead out, and the search returns MK_PATH_NONE unless
+   the two ends' branches meet (a path on their cells alone).
 
    Waypoints. From each waypoint the path is followed while the straight segment from the waypoint to the next cell
    crosses only walked cells (each cell the segment passes through for a length; a cell it only touches at a corner
@@ -74,8 +79,9 @@
    with mk_path_map_free, both safe after a failed call.
 
    Memory and time: a map takes 5 bytes a cell, 13 with factors; a search 25 bytes a cell, allocated and freed in the
-   call, and expands at most every cell, each once (binary heap with decrease-key: O(N log N)). Single-threaded but
-   for mk_edt3_f32's lines in mk_path_map_init (mk_par.h: the same bytes at any thread count). */
+   call, and expands at most every cell, each once (binary heap with decrease-key: O(N log N)); a back-out visits each
+   margin cell at most once. Single-threaded but for mk_edt3_f32's lines in mk_path_map_init (mk_par.h: the same bytes
+   at any thread count). */
 #ifndef MK_PATH_H
 #define MK_PATH_H
 #include "mk_edt.h"
@@ -166,7 +172,8 @@ static inline int mk_path_map_init(mk_path_map *m, const unsigned char *blocked,
 #if defined(MK_MUTATE) && MK_MUTATE == 807
     o.radius = 0; /* planted fault: the walker's radius ignored */
 #endif
-    const int soft = o.radius > 0 && o.soft_band > 0 && o.soft_cost > 0;
+    const double band = o.soft_band * o.radius; /* 0 when the product underflows: then no soft cost, as for soft_band 0 */
+    const int soft = band > 0 && o.soft_cost > 0;
     m->walk = malloc((size_t)N), m->d2 = malloc(sizeof(float) * (size_t)N);
     if (cost || soft) m->fac = malloc(sizeof(double) * (size_t)N);
     if (!m->walk || !m->d2 || ((cost || soft) && !m->fac)) {
@@ -182,7 +189,6 @@ static inline int mk_path_map_init(mk_path_map *m, const unsigned char *blocked,
         mk_path_map_free(m);
         return -1;
     }
-    const double band = o.soft_band * o.radius;
     double total = 0;
     for (long c = 0; c < N; c++) {
         if (blocked[c]) {
@@ -243,45 +249,85 @@ static inline int mk_path_corner_(const mk_path_map *m, int x, int y, int k)
 #endif
 }
 
-/* the chain a start or goal in the margin backs out along (the top comment); stack: scratch of the map's cells */
+/* the branches a start or goal in the margin backs out along (the top comment): each of their cells marked walked in
+   this search; stack: scratch of the map's cells, each pushed once */
 static inline void mk_path_chain_(const mk_path_map *m, unsigned char *st, int c0, int *stack)
 {
 #if defined(MK_MUTATE) && MK_MUTATE == 817
     return; /* planted fault: no chain */
 #endif
-    if (m->walk[c0] != 2) return;
+    if (m->walk[c0] != 2 || (st[c0] & MK_PATH_CHAIN_)) return; /* a cell walked already has its branches walked */
     const int nx = m->nx, ny = m->ny;
-#if defined(MK_MUTATE) && MK_MUTATE == 818
-    /* planted fault: every margin cell reached by ascent, not the one chain of steepest ascent */
     int n = 0;
+#if defined(MK_MUTATE) && (MK_MUTATE == 863 || MK_MUTATE == 866)
+    int pushed = 0; /* planted faults 863: an end whose branches all leave at once left unwalked; 866: a back-out cut off past 8 cells */
+#endif
     st[c0] |= MK_PATH_CHAIN_, stack[n++] = c0;
     while (n) {
         const int c = stack[--n], cx = c % nx, cy = c / nx;
+        int up[8], nu = 0;
+        float best = m->d2[c];
         for (int k = 0; k < 8; k++) {
             const int x = cx + mk_path_dx_[k], y = cy + mk_path_dy_[k];
             if (x < 0 || y < 0 || x >= nx || y >= ny) continue;
             const int q = y * nx + x;
-            if (m->walk[q] != 2 || (st[q] & MK_PATH_CHAIN_) || !(m->d2[q] > m->d2[c]) || !mk_path_corner_(m, cx, cy, k)) continue;
-            st[q] |= MK_PATH_CHAIN_, stack[n++] = q;
-        }
-    }
+#if defined(MK_MUTATE) && MK_MUTATE == 862
+            if (!m->walk[q] || !(m->d2[q] >= m->d2[c]) || !mk_path_corner_(m, cx, cy, k)) continue; /* planted fault: steps to an equal d2 */
 #else
-    (void)stack;
-    int c = c0;
-    for (;;) {
-        st[c] |= MK_PATH_CHAIN_;
-        const int cx = c % nx, cy = c / nx;
-        int best = -1, bk = 0;
-        for (int k = 0; k < 8; k++) {
-            const int x = cx + mk_path_dx_[k], y = cy + mk_path_dy_[k];
-            if (x < 0 || y < 0 || x >= nx || y >= ny) continue;
-            const int q = y * nx + x;
             if (!m->walk[q] || !(m->d2[q] > m->d2[c]) || !mk_path_corner_(m, cx, cy, k)) continue;
-            if (best < 0 || m->d2[q] > m->d2[best] || (m->d2[q] == m->d2[best] && ((k < 4 && bk >= 4) || ((k < 4) == (bk < 4) && q < best)))) best = q, bk = k;
+#endif
+            up[nu++] = q;
+#if defined(MK_MUTATE) && MK_MUTATE == 867
+            if (m->walk[q] == 2 && m->d2[q] > best) best = m->d2[q]; /* planted fault: the greatest d2 among margin cells only */
+#else
+            if (m->d2[q] > best) best = m->d2[q];
+#endif
         }
-        if (best < 0 || m->walk[best] == 1) return; /* a local maximum, or out on a kept cell */
-        c = best;
+#if defined(MK_MUTATE) && (MK_MUTATE == 860 || MK_MUTATE == 861 || MK_MUTATE == 865)
+#define MK_PATH_ORTHO_(q) ((q) % nx == cx || (q) / nx == cy)
+#endif
+#if defined(MK_MUTATE) && (MK_MUTATE == 860 || MK_MUTATE == 865)
+        /* planted fault 860: one branch, of equal d2 an orthogonal step first, then the lowest index; 865: so past c0 */
+        if (MK_MUTATE == 860 || c != c0) {
+            int b = -1;
+            for (int i = 0; i < nu; i++)
+                if (m->d2[up[i]] == best && (b < 0 || (MK_PATH_ORTHO_(up[i]) && !MK_PATH_ORTHO_(up[b])) || (MK_PATH_ORTHO_(up[i]) == MK_PATH_ORTHO_(up[b]) && up[i] < up[b]))) b = i;
+            if (b >= 0) up[0] = up[b], nu = 1;
+        }
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 861
+        int orth = 0; /* planted fault: of equal d2 the orthogonal steps only, when there are any */
+        for (int i = 0; i < nu; i++) orth |= m->d2[up[i]] == best && MK_PATH_ORTHO_(up[i]);
+#endif
+        for (int i = 0; i < nu; i++) {
+            const int q = up[i];
+#if defined(MK_MUTATE) && MK_MUTATE == 818
+            if (m->walk[q] != 2 || (st[q] & MK_PATH_CHAIN_)) continue; /* planted fault: every margin cell reached by ascent, not the steepest */
+#elif defined(MK_MUTATE) && MK_MUTATE == 868
+            if (!(m->d2[q] >= best - 1) || m->walk[q] != 2 || (st[q] & MK_PATH_CHAIN_)) continue; /* planted fault: d2 within 1 of the greatest */
+#elif defined(MK_MUTATE) && MK_MUTATE == 869
+            if (m->d2[q] == best && m->walk[q] == 1) return; /* planted fault: the walk ends at the first kept cell reached */
+            if (m->d2[q] != best || (st[q] & MK_PATH_CHAIN_)) continue;
+#else
+            if (m->d2[q] != best || m->walk[q] != 2 || (st[q] & MK_PATH_CHAIN_)) continue; /* a kept cell ends its branch */
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 861
+            if (orth && !MK_PATH_ORTHO_(q)) continue;
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 866
+            if (pushed >= 8) continue;
+#endif
+            st[q] |= MK_PATH_CHAIN_, stack[n++] = q;
+#if defined(MK_MUTATE) && (MK_MUTATE == 863 || MK_MUTATE == 866)
+            pushed++;
+#endif
+        }
     }
+#if defined(MK_MUTATE) && MK_MUTATE == 863
+    if (!pushed) st[c0] &= (unsigned char)~MK_PATH_CHAIN_;
+#endif
+#if defined(MK_MUTATE) && (MK_MUTATE == 860 || MK_MUTATE == 861 || MK_MUTATE == 865)
+#undef MK_PATH_ORTHO_
 #endif
 }
 
@@ -334,6 +380,7 @@ static inline int mk_path_los_(const mk_path_map *m, const unsigned char *st, in
     const long long ax = dx < 0 ? -(long long)dx : dx, ay = dy < 0 ? -(long long)dy : dy;
     long long kx = 0, ky = 0;
     double tp = 0, sum = 0;
+    if (cost) *cost = INFINITY;
     while (kx < ax || ky < ay) {
         /* the next grid line crossed: x's at t = (2 kx + 1) / (2 ax), y's at (2 ky + 1) / (2 ay); both at once is a corner */
         const long long cmp = kx == ax ? 1 : ky == ay ? -1 : (2 * kx + 1) * ay - (2 * ky + 1) * ax;
@@ -394,7 +441,11 @@ static inline int mk_path_find_(const mk_path_map *m, int sx, int sy, int gx, in
     int *pos = malloc(sizeof(int) * (size_t)N), *hc = malloc(sizeof(int) * (size_t)N);
     int rc = -1;
     if (!st || !g || !hf || !pos || !hc) goto done;
+#if defined(MK_MUTATE) && MK_MUTATE == 864
+    mk_path_chain_(m, st, s, hc); /* planted fault: the goal's branches not walked */
+#else
     mk_path_chain_(m, st, s, hc), mk_path_chain_(m, st, t, hc);
+#endif
     const long long U = (long long)MK_PATH_U_, HO = mk_path_q_(0.5), HD = mk_path_q_(MK_PATH_HALFD_), D = 2 * HD;
     int hn = 0, found = 0;
     long expanded = 0;

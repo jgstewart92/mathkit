@@ -7,10 +7,17 @@
                               double). Elsewhere mk_ftz_begin refuses (-1) and changes nothing, and MK_FTZ_HAVE is 0.
                               The mode is the calling thread's: each thread of a parallel pass sets its own. It flushes
                               double precision too. An expression the compiler folds at build time is not flushed: keep
-                              the pass's data in memory.
+                              the pass's data in memory. Nor is an operation the compiler reuses or moves: outside
+                              #pragma STDC FENV_ACCESS ON clang assumes the default mode, so it may take a result made
+                              from the same operands before mk_ftz_begin, or move an operation across mk_ftz_begin or
+                              mk_ftz_end (at -O2 it dropped a flushed mk_recip_f32 of an x it had just inverted
+                              unflushed, and used that result). Under clang, put the pragma at the start of the
+                              function that runs the pass, or build that file with -ffp-model=strict. GCC has no such
+                              pragma; it kept the operations between the two calls in this kit's tests at -O0 to -O3.
    mk_recip_f32               a reciprocal table for a shader that multiplies rather than divides in single precision:
                               each 1 / x made in double, then rounded to float. Under mk_ftz_begin a reciprocal under
-                              FLT_MIN becomes zero.
+                              FLT_MIN becomes zero, under clang too: it carries the pragma itself there (clang then
+                              builds it one element at a time, not vectorized; GCC's build is unchanged).
 
    Header only, C23. */
 #ifndef MK_F32_H
@@ -68,6 +75,9 @@ static inline void mk_ftz_end(unsigned long saved)
 /* inv[i] = 1 / x[i], made in double and rounded to float */
 static inline void mk_recip_f32(const double *x, float *inv, size_t n)
 {
+#if defined(__clang__) && MK_FTZ_HAVE
+#pragma STDC FENV_ACCESS ON
+#endif
     for (size_t i = 0; i < n; i++)
 #if defined(MK_MUTATE) && MK_MUTATE == 468
         inv[i] = 1.0f / (float)x[i]; /* planted fault: made in single precision */

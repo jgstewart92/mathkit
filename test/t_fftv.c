@@ -64,7 +64,7 @@ static int fftv_bound(int n, double r[2][2])
     long *ks = malloc(sizeof *ks * (size_t)nk);
     long double *Xr = malloc(sizeof *Xr * (size_t)nk), *Xi = malloc(sizeof *Xi * (size_t)nk);
     for (long q = 0; q < nk; q++) ks[q] = n <= 8192 ? q : q == 0 ? 0 : q == 1 ? 1 : q == 2 ? n - 1 : (long)((t_rand() + 1) / 2 * n) % n;
-    for (int j = 0; j < n; j++) x[j] = CMPLX(t_rand(), t_rand());
+    for (int j = 0; j < n; j++) { const double vr = t_rand(), vi = t_rand(); x[j] = CMPLX(vr, vi); }
     const double b = DBL_EPSILON * (log2((double)n) + 4);
     int bad = 0;
     for (int d = 0; d < 2; d++) {
@@ -198,7 +198,7 @@ int main(void)
             if (mk_fftv_plan(&p, n) || mk_fftm_plan(&q, n)) { okp = 0; break; }
             double complex *x = malloc(sizeof *x * (size_t)n), *y = malloc(sizeof *y * (size_t)n), *z = malloc(sizeof *z * (size_t)n);
             double complex *w = malloc(sizeof *w * (size_t)n), *wm = malloc(sizeof *wm * (size_t)n);
-            for (int j = 0; j < n; j++) x[j] = CMPLX(t_rand(), t_rand());
+            for (int j = 0; j < n; j++) { const double vr = t_rand(), vi = t_rand(); x[j] = CMPLX(vr, vi); }
             uint64_t h = 1469598103934665603ULL;
             for (int d = 0; d < 2; d++) {
                 memcpy(y, x, sizeof *x * (size_t)n), memcpy(z, x, sizeof *x * (size_t)n);
