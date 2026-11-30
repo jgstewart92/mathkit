@@ -290,6 +290,15 @@ static inline void mk_hhd_readout(const mk_hhd *H, double cx, double cy, mk_hhd_
         mx += H->hx[k], my += H->hy[k];
     }
     R->trans[0] = mx / nc, R->trans[1] = my / nc;
+#if defined(MK_MUTATE) && MK_MUTATE == 1064
+    if (0) { /* planted fault 1064: the sums past the range kept */
+#else
+    if (!isfinite(mx) || !isfinite(my)) {
+#endif
+        long double sx = 0, sy = 0;
+        for (size_t k = 0; k < (size_t)nx * ny; k++) sx += H->hx[k], sy += H->hy[k];
+        R->trans[0] = (double)(sx / nc), R->trans[1] = (double)(sy / nc);
+    }
     if (ev > 0) R->e[0] = eg / ev, R->e[1] = er / ev, R->e[2] = eh / ev;
     /* the focus: min over x0 of sum ((x - x0) v'y - (y - y0) v'x)^2, a 2 x 2 normal system */
     double s11 = 0, s12 = 0, s22 = 0, t1 = 0, t2 = 0;

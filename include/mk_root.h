@@ -6,6 +6,7 @@
                    a parabola is not trusted (Brent's localmin). Finds a low place, not necessarily the lowest: f should
                    have one minimum in [a, b] (mk_opt.h's mk_golden assumes the same).
    mk_root_expand  a bracket for mk_root_brent: keeps a, moves b away from it, doubling b - a, until f changes sign.
+   mk_root_scan    the first adjacent finite sign change on a fixed linear or logarithmic grid; see its contract below.
 
    Tolerances (mk_root_opts; NULL for the defaults of mk_root_defaults):
      xtol   absolute, the caller's units; default 0
@@ -22,7 +23,7 @@
 
    mk_root_out: x and f(x), the last bracket or interval lo <= hi, iters (steps, one call of f each) and evals (calls of
    f in all: iters + 2 for a zero, iters + 1 for a minimum, the doublings + 2 for mk_root_expand).
-   Returns 0; 1 when maxit steps ran out (out holds the best point so far and its bracket); -1 for a refusal: a or b not
+   The iterative calls return 0; 1 when maxit steps ran out (out holds the best point so far and its bracket); -1 for a refusal: a or b not
    finite, a tolerance negative or NaN, maxit under 1, f(a) and f(b) of one sign and neither 0 (mk_root_brent), a == b
    (mk_min_brent), a value of f that is NaN (out holds the bracket reached), or b - a past the largest double
    (mk_min_brent, mk_root_expand; mk_root_brent takes any finite bracket). out may be NULL only when the answer is not
@@ -158,6 +159,78 @@ static inline int mk_root_expand(mk_fn1 f, void *ctx, double a, double b, const 
         if (!isfinite(nb)) { mk_root_put_(out, b, fb, a, b, it, ev); return -1; }
         b = nb, fb = f(b, ctx), ev++;
     }
+}
+
+/* n samples including lo and hi, in nondecreasing order (rounding can repeat a point), exactly n calls of f even
+   after a bracket is found. log_spacing is 0 (linear) or 1 (logarithmic, lo > 0). Returns 0 with the first adjacent
+   pair whose values are both finite and have opposite signs or include a zero. Returns -1, leaving a and b alone,
+   for no such pair or bad arguments: NULL f/a/b, aliased a/b, n < 2, non-finite ends, lo >= hi, or bad spacing.
+   Non-finite samples break adjacency. Roots without a sampled sign change, and zeros next to no finite sample,
+   are missed. No allocations or saved state; the callback runs on the calling thread. */
+static inline int mk_root_scan(mk_fn1 f, void *ctx, double lo, double hi, long n, int log_spacing, double *a, double *b)
+{
+    if (!f || !a || !b || a == b || n < 2 || !isfinite(lo) || !isfinite(hi) || !(lo < hi) ||
+        (log_spacing != 0 && log_spacing != 1) || (log_spacing && !(lo > 0))) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1100
+        return 0; /* planted fault: bad arguments reported as a bracket */
+#else
+        return -1;
+#endif
+    }
+    const double ratio = log_spacing ? hi / lo : 0;
+    double prev = lo, fp = 0, first = 0, last = 0;
+    int found = 0, have = 0;
+    for (long i = 0; i < n; i++) {
+        const double t = (double)i / (double)(n - 1);
+        double x;
+        if (!i) x = lo;
+        else if (i == n - 1) x = hi;
+#if defined(MK_MUTATE) && MK_MUTATE == 1101
+        else if (log_spacing && 0) { /* planted fault: logarithmic spacing becomes linear */
+#else
+        else if (log_spacing) {
+#endif
+            x = isfinite(ratio) ? lo * pow(ratio, t) : exp(log(lo) + t * (log(hi) - log(lo)));
+        } else {
+#if defined(MK_MUTATE) && MK_MUTATE == 1107
+            x = lo + t * (hi - lo); /* planted fault: no protection against a width past DBL_MAX */
+#else
+            x = isfinite(hi - lo) ? lo + t * (hi - lo) : (1 - t) * lo + t * hi;
+#endif
+        }
+        if (x < prev) x = prev;
+        if (x > hi) x = hi;
+        const double fx = f(x, ctx);
+#if defined(MK_MUTATE) && MK_MUTATE == 1102
+        const int finite = !isnan(fx); /* planted fault: infinities can bound a bracket */
+#else
+        const int finite = isfinite(fx);
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 1104
+        if (have && finite && /* planted fault: later pairs replace the first */
+#else
+        if (!found && have && finite &&
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 1106
+            fp != 0 && fx != 0 && ((fp > 0) != (fx > 0))) { /* planted fault: zeros are missed */
+#else
+            (fp == 0 || fx == 0 || (fp > 0) != (fx > 0))) {
+#endif
+            first = prev, last = x, found = 1;
+#if defined(MK_MUTATE) && MK_MUTATE == 1105
+            *a = first, *b = last;
+            return 0; /* planted fault: later callbacks are skipped */
+#endif
+        }
+#if defined(MK_MUTATE) && MK_MUTATE == 1103
+        if (finite) prev = x, fp = fx, have = finite; /* planted fault: bridge a non-finite sample */
+#else
+        prev = x, fp = fx, have = finite;
+#endif
+    }
+    if (!found) return -1;
+    *a = first, *b = last;
+    return 0;
 }
 
 /* a minimum of f in [a, b] (either order); see the top of the file */

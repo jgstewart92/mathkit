@@ -10,7 +10,7 @@
      caller builds with -fopenmp; each answer equals the single call's, bit for bit.
    Meshes are flat arrays: vertex v is V[3 v + k], triangle t's corners are T[3 t + j]. Ties go to the lowest triangle
    index, so results do not depend on the tree's layout. Queries only read the tree, so threads may share one. Stable:
-   calls and results do not change between releases. */
+   public calls keep their intended contracts; documented fault corrections may change results. */
 #ifndef MK_GEOM_H
 #define MK_GEOM_H
 #include "mk_hull2.h"
@@ -37,10 +37,32 @@ MK_COLD_ static double mk_closest_edges_(const double *p, const double *a, const
         const double *u = P[e], *v = P[(e + 1) % 3];
         double l = 0, s = 0;
         for (int k = 0; k < 3; k++) l += (v[k] - u[k]) * (v[k] - u[k]), s += (v[k] - u[k]) * (p[k] - u[k]);
-        double t = l > 0 ? fmin(1, fmax(0, s / l)) : 0, we[3] = {0, 0, 0}, qe[3], de = 0;
+        double t = l > 0 ? fmin(1, fmax(0, s / l)) : 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1007
+        if (0) { /* planted fault 1007: the edge parameter never taken wider */
+#else
+        if (!isfinite(l) || !isfinite(s) || l < 0x1p-1022) {
+#endif
+            long double ll = 0, ss = 0;
+            for (int k = 0; k < 3; k++) {
+                const long double e = (long double)v[k] - u[k];
+                ll += e * e, ss += e * ((long double)p[k] - u[k]);
+            }
+            t = ll > 0 ? (double)fminl(1, fmaxl(0, ss / ll)) : 0;
+        }
+        double we[3] = {0, 0, 0}, qe[3], de = 0;
         we[e] = 1 - t, we[(e + 1) % 3] = t;
         for (int k = 0; k < 3; k++) qe[k] = we[0] * a[k] + we[1] * b[k] + we[2] * c[k], de += (qe[k] - p[k]) * (qe[k] - p[k]);
-        if (bad || de < d) {
+        int closer = de < d;
+        if (de == d && (de == 0 || !isfinite(de))) {
+            long double de_wide = 0, d_wide = 0;
+            for (int k = 0; k < 3; k++) {
+                const long double x = (long double)qe[k] - p[k], y = (long double)q[k] - p[k];
+                de_wide += x * x, d_wide += y * y;
+            }
+            closer = de_wide < d_wide;
+        }
+        if (bad || closer) {
             bad = 0, d = de;
             for (int k = 0; k < 3; k++) w[k] = we[k], q[k] = qe[k];
         }
@@ -53,6 +75,19 @@ static inline double mk_closest_pt_tri(const double *p, const double *a, const d
 {
     double ab[3], ac[3], ap[3], bp[3], cp[3];
     for (int k = 0; k < 3; k++) ab[k] = b[k] - a[k], ac[k] = c[k] - a[k], ap[k] = p[k] - a[k], bp[k] = p[k] - b[k], cp[k] = p[k] - c[k];
+    double big = 0;
+    for (int k = 0; k < 3; k++) big = fmax(big, fmax(fabs(ab[k]), fmax(fabs(ac[k]), fabs(ap[k]))));
+#if defined(MK_MUTATE) && MK_MUTATE == 1060
+    if (0) { /* planted fault 1060: never scaled */
+#else
+    if (big > 0x1p200 || (big > 0 && big < 0x1p-200)) {
+#endif
+        int e = ilogb(big);
+        for (int k = 0; k < 3; k++) {
+            ab[k] = scalbn(ab[k], -e), ac[k] = scalbn(ac[k], -e), ap[k] = scalbn(ap[k], -e);
+            bp[k] = scalbn(bp[k], -e), cp[k] = scalbn(cp[k], -e);
+        }
+    }
 #define MK_DOT3_(u, v) (u[0] * v[0] + u[1] * v[1] + u[2] * v[2])
     double d1 = MK_DOT3_(ab, ap), d2 = MK_DOT3_(ac, ap), d3 = MK_DOT3_(ab, bp), d4 = MK_DOT3_(ac, bp), d5 = MK_DOT3_(ab, cp), d6 = MK_DOT3_(ac, cp);
 #undef MK_DOT3_
@@ -119,7 +154,23 @@ static inline int mk_ray_tri_s_(const mk_ray *r, const double *a, const double *
 #endif
     double det = U + V + W;
     if (det == 0) return 0;
-    double T = U * r->Sz * A[r->kz] + V * r->Sz * B[r->kz] + W * r->Sz * C[r->kz], tt = T / det;
+    const double su = U * r->Sz, sv = V * r->Sz, sw = W * r->Sz;
+    const double tu = su * A[r->kz], tv = sv * B[r->kz], tw = sw * C[r->kz];
+    double T = tu + tv + tw, tt = T / det;
+    /* A product can underflow before its height is applied even when the other terms keep T nonzero. */
+#if defined(MK_MUTATE) && MK_MUTATE == 1061
+    if (0) /* planted fault 1061: T past the range kept */
+#else
+    if (!isfinite(T) ||
+#if defined(MK_MUTATE) && MK_MUTATE == 1008 /* planted fault 1008: a product's underflow not seen */
+        su != su || sv != sv || sw != sw)
+#else
+        (U != 0 && A[r->kz] != 0 && (fabs(su) < 0x1p-1022 || fabs(tu) < 0x1p-1022)) ||
+        (V != 0 && B[r->kz] != 0 && (fabs(sv) < 0x1p-1022 || fabs(tv) < 0x1p-1022)) ||
+        (W != 0 && C[r->kz] != 0 && (fabs(sw) < 0x1p-1022 || fabs(tw) < 0x1p-1022)))
+#endif
+#endif
+        tt = (double)(((long double)U * A[r->kz] + (long double)V * B[r->kz] + (long double)W * C[r->kz]) / det / r->d[r->kz]);
     if (!(tt > tmin && tt < tmax)) return 0;
     *t = tt;
     if (bary) bary[0] = U / det, bary[1] = V / det, bary[2] = W / det;
@@ -406,6 +457,16 @@ static inline int mk_seg_tri_strict(const double *p, const double *q, const doub
 {
     double d[3], e1[3], e2[3], s[3];
     for (int k = 0; k < 3; k++) d[k] = q[k] - p[k], e1[k] = b[k] - a[k], e2[k] = c[k] - a[k], s[k] = p[k] - a[k];
+    double big = 0;
+    for (int k = 0; k < 3; k++) big = fmax(big, fmax(fabs(d[k]), fmax(fabs(e1[k]), fmax(fabs(e2[k]), fabs(s[k])))));
+#if defined(MK_MUTATE) && MK_MUTATE == 1062
+    if (0) { /* planted fault 1062: never scaled */
+#else
+    if (big > 0x1p300 || (big > 0 && big < 0x1p-300)) {
+#endif
+        int e = ilogb(big);
+        for (int k = 0; k < 3; k++) d[k] = scalbn(d[k], -e), e1[k] = scalbn(e1[k], -e), e2[k] = scalbn(e2[k], -e), s[k] = scalbn(s[k], -e);
+    }
     const double h[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
     const double det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
     if (!(fabs(det) > 1e-15 * sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]) *
@@ -535,6 +596,33 @@ MK_COLD_ static int mk_tri_flat_(const double *a, const double *b, const double 
     const double a2[2] = {a[2], a[0]}, b2[2] = {b[2], b[0]}, c2[2] = {c[2], c[0]};
     return !mk_orient2(a2, b2, c2);
 }
+/* Displacements for a solid angle. A common power of two cancels in atan2. */
+static inline void mk_solid_angle_vectors_(const double *a, const double *b, const double *c, const double *p,
+                                           double A[3], double Bv[3], double C[3])
+{
+    for (int k = 0; k < 3; k++) A[k] = a[k] - p[k], Bv[k] = b[k] - p[k], C[k] = c[k] - p[k];
+    double big = 0;
+    for (int k = 0; k < 3; k++) big = fmax(big, fmax(fabs(A[k]), fmax(fabs(Bv[k]), fabs(C[k]))));
+#if defined(MK_MUTATE) && MK_MUTATE == 1062
+    if (0) { /* planted fault 1062: never scaled */
+#else
+    if (big > 0x1p300 || (big > 0 && big < 0x1p-300)) {
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1124) /* scale only after subtraction */
+        if (isinf(big)) { /* Opposite finite coordinates overflowed when subtracted. */
+            for (int k = 0; k < 3; k++) {
+                const double pk = 0x1p-1023 * p[k];
+                A[k] = 0x1p-1023 * a[k] - pk, Bv[k] = 0x1p-1023 * b[k] - pk, C[k] = 0x1p-1023 * c[k] - pk;
+            }
+        } else
+#endif
+        {
+            const int e = ilogb(big);
+            for (int k = 0; k < 3; k++) A[k] = scalbn(A[k], -e), Bv[k] = scalbn(Bv[k], -e), C[k] = scalbn(C[k], -e);
+        }
+    }
+}
+
 /* The generalized winding number of the mesh at p (the sum of solid angles, Van Oosterom and Strackee 1983): 1 inside a
    closed outward surface (-1 for an inward one), 0 outside, fractional for an open one. A triangle of zero area (its
    corners on one line, exactly) adds 0, where its formula would give rounding alone, up to half a turn near its line;
@@ -545,7 +633,7 @@ static inline double mk_winding_number(const double *V, const int *T, int nt, co
     for (int t = 0; t < nt; t++) {
         const double *a = V + 3 * (size_t)T[3 * (size_t)t], *b = V + 3 * (size_t)T[3 * (size_t)t + 1], *c = V + 3 * (size_t)T[3 * (size_t)t + 2];
         double A[3], Bv[3], C[3];
-        for (int k = 0; k < 3; k++) A[k] = a[k] - p[k], Bv[k] = b[k] - p[k], C[k] = c[k] - p[k];
+        mk_solid_angle_vectors_(a, b, c, p, A, Bv, C);
         double la = sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]), lb = sqrt(Bv[0] * Bv[0] + Bv[1] * Bv[1] + Bv[2] * Bv[2]), lc = sqrt(C[0] * C[0] + C[1] * C[1] + C[2] * C[2]);
         double num = A[0] * (Bv[1] * C[2] - Bv[2] * C[1]) - A[1] * (Bv[0] * C[2] - Bv[2] * C[0]) + A[2] * (Bv[0] * C[1] - Bv[1] * C[0]);
         double den = la * lb * lc + (A[0] * Bv[0] + A[1] * Bv[1] + A[2] * Bv[2]) * lc + (Bv[0] * C[0] + Bv[1] * C[1] + Bv[2] * C[2]) * la + (C[0] * A[0] + C[1] * A[1] + C[2] * A[2]) * lb;

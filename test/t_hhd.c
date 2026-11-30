@@ -112,6 +112,22 @@ static mk_hhd_read cam_read(mk_hhd *H, cam c)
     return R;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    mk_hhd H;
+    int r = mk_hhd_init(&H, 2, 2);
+    double u[4] = {0x1p1023, 0x1p1023, 0x1p1023, 0x1p1023}, v[4] = {0};
+    if (!r) r = mk_hhd_split(&H, u, v);
+    mk_hhd_read R;
+    mk_hhd_readout(&H, NAN, NAN, &R);
+    CHECK(r == 0 && R.trans[0] == 0x1p1023, "the uniform field (2^1023, 0): its translation %a (2^1023, the sum past the range)", R.trans[0]);
+    mk_hhd_free(&H);
+}
 int main(void)
 {
     mk_hhd H;
@@ -333,5 +349,6 @@ int main(void)
         CHECK(o < 1e-13, "1920 x 1080 random flow: parts orthogonal (%.2g); split in %.3f s, the time not checked (it depends on the machine's load)", o, dt);
         free(u), free(v);
     }
+    range_rows();
     return wrong;
 }

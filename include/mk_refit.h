@@ -22,7 +22,7 @@
    Contact: mk_refit_check, the same test the retry loop and the caller's delivery use: per obstacle whose box lies
    within `reach` of the part's, face pairs crossing between the two (an edge of one strictly through a face of the
    other, as mk_tri_cross), vertices of each inside the other (only against a closed mesh: an open one has no inside),
-   and the least distance from each one's vertices to the other's surface (within reach). In contact when any count is
+   and the least distance between their faces (within reach). In contact when any count is
    over 0 or the gap is under gap_ok. On a contact the build is made again with the gap gap_step wider, up to `tries`
    builds. With a target volume the part grows (Fs - g) into free room toward it, g from 0 to grow_max; of the clear
    builds the largest at most the target is kept (none grows past it, but one without growth may already be).
@@ -124,8 +124,9 @@ typedef struct {
     int nv, nt, closed;
     mk_bvh B;
     double lo[3], hi[3];
+    unsigned char *used;
 } mk_refit_obj;
-static inline void mk_refit_obj_free(mk_refit_obj *m) { mk_bvh_free(&m->B), memset(m, 0, sizeof *m); }
+static inline void mk_refit_obj_free(mk_refit_obj *m) { mk_bvh_free(&m->B), free(m->used), memset(m, 0, sizeof *m); }
 /* Returns 0, or -1 (no face, an index out of range, a coordinate not finite, no memory) with *m empty. */
 static inline int mk_refit_obj_init(mk_refit_obj *m, const double *V, int nv, const int *T, int nt, int closed)
 {
@@ -138,9 +139,17 @@ static inline int mk_refit_obj_init(mk_refit_obj *m, const double *V, int nv, co
         for (int k = 0; k < 3; k++) {
             const double x = V[3 * v + k];
             if (!isfinite(x)) { memset(m, 0, sizeof *m); return -1; }
+        }
+    m->used = calloc((size_t)nv, 1);
+    if (!m->used) { memset(m, 0, sizeof *m); return -1; }
+    for (size_t q = 0; q < 3 * (size_t)nt; q++) {
+        m->used[T[q]] = 1;
+        for (int k = 0; k < 3; k++) {
+            const double x = V[3 * (size_t)T[q] + k];
             m->lo[k] = fmin(m->lo[k], x), m->hi[k] = fmax(m->hi[k], x);
         }
-    if (mk_bvh_build(&m->B, V, T, nt)) { memset(m, 0, sizeof *m); return -1; }
+    }
+    if (mk_bvh_build(&m->B, V, T, nt)) { mk_refit_obj_free(m); return -1; }
     m->V = V, m->T = T, m->nv = nv, m->nt = nt, m->closed = closed != 0;
     return 0;
 }
@@ -199,6 +208,11 @@ static inline void mk_refit_side_(const mk_refit_obj *a, const mk_refit_obj *b, 
         double m = reach * reach;
         mk_par_range(n, k, &i0, &i1);
         for (long i = i0; i < i1; i++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1080
+            ; /* planted fault 1080: an unused vertex tested */
+#else
+            if (!a->used[i]) continue;
+#endif
             const double *p = a->V + 3 * i;
             int out = 0;
             for (int x = 0; x < 3; x++) out |= p[x] > b->hi[x] + reach || p[x] < b->lo[x] - reach;
@@ -843,6 +857,9 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
             memcpy(RT, To, sizeof *To * 3 * (size_t)nto), rnt = nto;
             if (mk_refit_compact_(RV, &rnv, RT, &rnt, NULL)) { free(al), free(To), free(RV), free(RT); return -1; }
         }
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1127) /* a failed decimation returned as a completed refit */
+        else { free(al), free(To), free(RV), free(RT); return -1; }
+#endif
         free(al), free(To);
     }
     out->V = RV, out->T = RT, out->nv = rnv, out->nt = rnt;
@@ -1032,7 +1049,7 @@ static inline int mk_refit_edge_(mk_gmesh *m, mk_refit_report *C, double *area, 
    (malloc'd, free with mk_gmesh_free; empty when nothing was built). Returns rep->status (MK_REFIT_OK, MK_REFIT_CONTACT,
    MK_REFIT_BAD, MK_REFIT_EMPTY), or -1 for bad arguments (no face, an index out of range, a coordinate not finite, an
    option out of range, a lattice too fine for the part: over 2^20 tiles or a node past 2^52 h from 0 along an axis) or
-   no memory, with out empty. rep may be NULL. With edge 0 the target fields are not read; otherwise edge must be
+   no memory, with out empty. Options h through grow_tol must be finite. rep may be NULL. With edge 0 the target fields are not read; otherwise edge must be
    positive and finite or MK_REFIT_EDGE_PART (then 0 < edge_lo <= edge_hi, finite), edge_dist and edge_long at least 0
    and finite times the largest edge asked, edge_margin in [0, 1]. */
 static inline int mk_refit(const double *V, int nv, const int *T, int nt, const mk_refit_obj *room, int nroom, const mk_refit_opts *o, mk_gmesh *out,
@@ -1049,6 +1066,10 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
     if (!(o->h >= 0) || !(o->hmin > 0) || !(o->nact > 0) || !(o->shell >= 0) || !(o->shell_h >= 0) || !(o->thin >= 0) || !(o->gap >= 0) || !(o->gap_h >= 0) ||
         !(o->gap_ok >= 0) || !(o->gap_step >= 0) || !(o->reach >= 0) || o->tries < 1 || o->tries_target < 1 || !(o->vmin >= 0) || !(o->dec_h >= 0) ||
         !(o->maxedge >= 0) || !(o->mm > 0) || !(o->target >= 0) || !(o->grow_max >= 0) || !(o->grow_tol >= 0) ||
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1128) /* infinite base options pass their sign tests */
+        !isfinite(o->nact) || !isfinite(o->shell) || !isfinite(o->shell_h) || !isfinite(o->thin) || !isfinite(o->gap_h) || !isfinite(o->gap_ok) ||
+        !isfinite(o->gap_step) || !isfinite(o->vmin) || !isfinite(o->dec_h) || !isfinite(o->maxedge) || !isfinite(o->mm) || !isfinite(o->grow_tol) ||
+#endif
         (o->sign != MK_REFIT_PARITY && o->sign != MK_REFIT_UNION) || !isfinite(o->h) || !isfinite(o->hmin) || !isfinite(o->gap) || !isfinite(o->target) ||
 #if defined(MK_MUTATE) && MK_MUTATE == 959
         !isfinite(o->grow_max) || !isfinite(o->reach) || !isfinite(o->edge)) /* 959: a negative edge not refused */
@@ -1094,12 +1115,20 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
     if (!(h > 0) && !(isfinite(A) && isfinite(vol))) { mk_refit_src_free_(&S); return -1; } /* sizes past double's range */
     const double tau = A > 0 ? 2 * vol / A : 0; /* the source's thickness */
     if (!(h > 0)) {
-        for (h = o->hmin;; h *= 1.07)
+        for (h = o->hmin;;) {
 #if defined(MK_MUTATE) && MK_MUTATE == 422
             if (1 || tau) break; /* 422: hmin whatever the budget */
 #else
             if (0.5 * A * (tau + 8 * h) / (h * h * h) <= o->nact) break;
 #endif
+            const double next = h * 1.07;
+#if defined(MK_MUTATE) && MK_MUTATE == 1081
+            if (!isfinite(next)) { mk_refit_src_free_(&S); return -1; } /* planted fault 1081: a step that does not grow h taken */
+#else
+            if (!(next > h) || !isfinite(next)) { mk_refit_src_free_(&S); return -1; }
+#endif
+            h = next;
+        }
     }
     for (int c = 0; c < S.nc; c++) {
         const double thick = S.co[c] || S.ca[c] <= 0 ? 0 : 2 * fabs(S.cv[c]) / S.ca[c];
@@ -1156,7 +1185,11 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
             ret = -1;
             break;
         }
-        const int okk = C.status == MK_REFIT_OK && (target <= 0 || C.vol_out <= target * 1.0001);
+#if defined(MK_MUTATE) && MK_MUTATE == 1082
+        const int okk = C.status == MK_REFIT_OK && (target <= 0 || C.vol_out <= target * 1.0001); /* planted fault 1082: 1e-4 past the target */
+#else
+        const int okk = C.status == MK_REFIT_OK && (target <= 0 || C.vol_out <= target);
+#endif
         if (!best.nt || (okk && (!bok || C.vol_out > bv)) || (!bok && !okk)) {
             mk_gmesh_free(&best);
             best = m, bok = okk, bv = C.vol_out, B = C;

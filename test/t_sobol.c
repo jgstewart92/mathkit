@@ -597,6 +597,20 @@ static void replicate_rows(void)
     free(x), free(y);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void scrambled_point_rows(void)
+{
+    mk_sobol sob;
+    int ok = !mk_sobol_init(&sob, 65, NULL, 0) && !mk_sobol_scramble(&sob, 42);
+    double p[65], q[65];
+    for (uint64_t k = 0; ok && k < 257; k++) ok &= !mk_sobol_next(&sob, p) && !mk_sobol_point(&sob, k, q) && !memcmp(p, q, sizeof p);
+    CHECK(ok, "scrambled, 65 dimensions: mk_sobol_next and mk_sobol_point give the same 257 points bit for bit");
+    mk_sobol_free(&sob);
+}
 int main(void)
 {
     published_rows();
@@ -608,5 +622,6 @@ int main(void)
     radinv_rows();
     replicate_rows();
     free(ref);
+    scrambled_point_rows();
     return wrong;
 }

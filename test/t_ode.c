@@ -83,6 +83,20 @@ static void late2j(double t, const double *y, double *J, void *ctx) { (void)t, (
 static double lin_k;
 static void dec05(double t, const double *y, double *dy, void *ctx) { (void)t, (void)ctx; dy[0] = lin_k * y[0]; }
 static void dec05j(double t, const double *y, double *J, void *ctx) { (void)t, (void)y, (void)ctx; J[0] = lin_k; }
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void huge_rhs_(double t, const double *y, double *dy, void *ctx) { (void)t, (void)y, (void)ctx; dy[0] = 0x1p1023; }
+static void range_rows(void)
+{
+    volatile int n = 1 << 29;
+    CHECK((size_t)MK_RK4_WORK(n) == 5 * (size_t)n && (size_t)MK_DOPRI_WORK(n) == 9 * (size_t)n, "MK_RK4_WORK and MK_DOPRI_WORK at n 2^29: %zu and %zu doubles (5 n and 9 n, in size_t)", (size_t)MK_RK4_WORK(n), (size_t)MK_DOPRI_WORK(n));
+    double y = 0, w[5];
+    mk_rk4_step(huge_rhs_, NULL, 1, 0, &y, 0x1p-1000, w);
+    CHECK(y == 0x1p23, "an RK4 step of 2^-1000 on y' = 2^1023: y %a (2^23, the weighted sum past the range)", y);
+}
 int main(void)
 {
     double e1 = rk4_err(0.1), e2 = rk4_err(0.05), e3 = rk4_err(0.025);
@@ -161,6 +175,13 @@ int main(void)
           dvc.accepted, vc2.accepted, (double)dvc.accepted / vc2.accepted, dv[0], w2[0]);
 
     double b1a = bdf_err(1, 0.01), b1b = bdf_err(1, 0.005), b2a = bdf_err(2, 0.01), b2b = bdf_err(2, 0.005);
+    for (int order = 1; order <= 2; order++) {
+        mk_newton_ctl nc = {.rtol = 1e-6, .atol = 1e-9};
+        double y = 2, prev = 1;
+        int zero = mk_bdf_step(one, NULL, NULL, 1, order, 2, &y, &prev, 0, 1, &nc);
+        CHECK(zero == -1 && y == 2 && prev == 1 && nc.evals == 0,
+              "BDF%d with h = 0: status %d (-1), state %g and previous %g (2 and 1), %ld evaluations", order, zero, y, prev, nc.evals);
+    }
     double q1 = log2(b1a / b1b), q2 = log2(b2a / b2b);
     CHECK(q1 > 0.9 && q1 < 1.1 && q2 > 1.8 && q2 < 2.2, "BDF1 and BDF2 on y' = -2 (y - cos t) - sin t: orders %.2f and %.2f (1, 2)", q1, q2);
     double by[3] = {1, 0, 0}, bp[3] = {1, 0, 0}, bt = 0, bh = 1e-6, bhp = 0;
@@ -206,7 +227,12 @@ int main(void)
               o1, o2, o3, o4, o5, o6, tnan[0]);
         double by1[1] = {0}, bw1[16], bh1 = 0;
         mk_dopri_ctl bc = {.rtol = 1e-6, .atol = 1e-9};
-        CHECK(mk_dopri(one, NULL, -1, 0, by1, 1, &bh1, bw1, &bc) == -1, "Dormand-Prince refuses n = -1 before any copy of a negative size");
+        CHECK(mk_dopri(one, NULL, -1, 0, by1, 1, &bh1, bw1 + 8, &bc) == -1, "Dormand-Prince refuses n = -1 before any copy of a negative size");
+        double h_empty = -0.25;
+        int invalid = mk_dopri(one, NULL, -1, 0, by1, 0, &h_empty, bw1 + 8, &bc);
+        int valid = mk_dopri(one, NULL, 1, 0, by1, 0, &h_empty, bw1, &bc);
+        CHECK(invalid == -1 && valid == 0 && bc.evals == 0 && by1[0] == 0 && h_empty == -0.25,
+              "Dormand-Prince on an empty interval: n=-1 returns %d, n=1 returns %d, %ld evaluations", invalid, valid, bc.evals);
     }
     { /* maxsteps = LONG_MAX is accepted and both solvers run to the end. An overflow of the step counter could only
          happen on the LONG_MAX-th step, out of any test's reach, so this row cannot catch one */
@@ -298,5 +324,6 @@ int main(void)
               "steps of a few ulps of t 1e17: dopri at rtol 1e-2 %d (y %.2g, e^-49.6 = 2.9e-22, %ld rejected), at 1e-4 %d after %ld rejections; ode23s with its LU refused at 16: %d after %ld",
               ra, ya[0], ca.rejected, rb, cb.rejected, rc, s.rejected);
     }
+    range_rows();
     return wrong;
 }

@@ -12,7 +12,11 @@
 
 typedef void (*mk_odefn)(double t, const double *y, double *dy, void *ctx);
 
-#define MK_RK4_WORK(n) (5 * (n))
+#if defined(MK_MUTATE) && MK_MUTATE == 1071
+#define MK_RK4_WORK(n) (5 * (n)) /* planted fault 1071: in int */
+#else
+#define MK_RK4_WORK(n) (5 * (size_t)(n))
+#endif
 /* one step of h from t; y updated in place; work holds MK_RK4_WORK(n) doubles */
 static inline void mk_rk4_step(mk_odefn f, void *ctx, int n, double t, double *y, double h, double *work)
 {
@@ -27,7 +31,15 @@ static inline void mk_rk4_step(mk_odefn f, void *ctx, int n, double t, double *y
 #if defined(MK_MUTATE) && MK_MUTATE == 51
     for (int i = 0; i < n; i++) y[i] += h / 4 * (k1[i] + k2[i] + k3[i] + k4[i]); /* planted fault: equal weights */
 #else
-    for (int i = 0; i < n; i++) y[i] += h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]);
+    for (int i = 0; i < n; i++) {
+        double s = k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i];
+#if defined(MK_MUTATE) && MK_MUTATE == 1070
+        if (1) y[i] += h / 6 * s; /* planted fault 1070: the sum past the range kept */
+#else
+        if (isfinite(s)) y[i] += h / 6 * s;
+#endif
+        else y[i] += (double)((long double)h / 6 * ((long double)k1[i] + 2 * (long double)k2[i] + 2 * (long double)k3[i] + k4[i]));
+    }
 #endif
 }
 
@@ -40,7 +52,7 @@ typedef struct {
     long maxsteps;     /* accepted plus rejected steps per call before giving up (-1); 0 = 10 million */
 } mk_dopri_ctl;
 
-#define MK_DOPRI_WORK(n) (9 * (n))
+#define MK_DOPRI_WORK(n) (9 * (size_t)(n))
 /* Integrate y from t0 to t1 (either direction). *h: the first step to try (0 picks one) and, after, the last one taken,
    to carry on from. work holds MK_DOPRI_WORK(n) doubles. Each step is one t can take, (t + s) - t, so y moves as far as
    t does, and a step after a rejection is smaller than the one rejected. 0, or -1 if the step fell below 1e-14 of the
@@ -58,14 +70,18 @@ static inline int mk_dopri(mk_odefn f, void *ctx, int n, double t0, double *y, d
 #else
     static const double e1 = 71. / 57600, e3 = -71. / 16695, e4 = 71. / 1920, e5 = -17253. / 339200, e6 = 22. / 525, e7 = -1. / 40;
 #endif
-    double *k1 = work, *k2 = k1 + n, *k3 = k2 + n, *k4 = k3 + n, *k5 = k4 + n, *k6 = k5 + n, *k7 = k6 + n, *z = k7 + n, *yn = z + n;
     double span = t1 - t0, dir = span >= 0 ? 1 : -1, t = t0;
     /* a NaN or infinite *h picks one too, of at least 16 ulps of t0 */
     double hh = *h != 0 && isfinite(*h) ? fabs(*h) : fmax(fabs(span) * 1e-3, 16 * (nextafter(fabs(t0), INFINITY) - fabs(t0)));
     if (c->hmax > 0 && hh > c->hmax) hh = c->hmax;
     if (!isfinite(span)) return -1; /* a NaN or infinite t0 or t1 */
-    if (span == 0) return 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1148
+    if (span == 0) return 0; /* planted fault: accept a negative size on an empty interval */
+#else
+    if (span == 0) return n < 0 ? -1 : 0;
+#endif
     if (n < 0) { *h = dir * hh; return -1; }
+    double *k1 = work, *k2 = k1 + n, *k3 = k2 + n, *k4 = k3 + n, *k5 = k4 + n, *k6 = k5 + n, *k7 = k6 + n, *z = k7 + n, *yn = z + n;
     f(t, y, k1, ctx), c->evals++;
     long cap = c->maxsteps > 0 ? c->maxsteps : 10000000, used = 0;
     double hrej = INFINITY; /* the step just rejected */
@@ -177,6 +193,7 @@ static inline int mk_ode23s(mk_odefn f, mk_odejac jac, void *ctx, int n, double 
     const double d = 1 / (2 + sqrt(2.0)), e32 = 6 + sqrt(2.0);
     /* the sizes mk_lu refuses; a NaN or infinite t0 or t1; backward */
     if (n < 0 || n > 46340 || !isfinite(t1 - t0) || t1 < t0) return -1;
+    if (n == 0) return 0;
     size_t nn = (size_t)n * n;
     double *mem = malloc(sizeof(double) * (2 * nn + 11 * (size_t)n));
     int *piv = malloc(sizeof(int) * (size_t)n);
@@ -269,11 +286,15 @@ typedef struct {
    coefficients for the step ratio w = h / hprev, alpha (1+w)^2/(1+2w), (w^2)/(1+2w), beta (1+w)/(1+2w). Solved by
    Newton with one Jacobian and one LU (simplified Newton; mk_linalg.h); the predictor is linear extrapolation. y
    advances to t + h and yprev gets the old y. 0, -1 if Newton did not converge (y is left as it was: halve h and retry)
-   or the step was refused (n outside 0..46340, t + h not finite), -2 no memory. */
+   or the step was refused (n outside 0..46340, t + h not finite, or h zero for a nonempty system), -2 no memory. */
 static inline int mk_bdf_step(mk_odefn f, mk_odejac jac, void *ctx, int n, int order, double t, double *y, double *yprev,
                               double h, double hprev, mk_newton_ctl *c)
 {
     if (n < 0 || n > 46340 || !isfinite(t + h)) return -1; /* the sizes mk_lu refuses; a NaN or infinite t or h */
+    if (n == 0) return 0;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1149) /* planted fault: consume the previous state on a zero step */
+    if (h == 0) return -1;
+#endif
     size_t nn = (size_t)n * n;
     double *mem = malloc(sizeof(double) * (nn + 5 * (size_t)n));
     int *piv = malloc(sizeof(int) * (size_t)n);

@@ -133,9 +133,24 @@ static inline int mk_cut_intcmp_(const void *a, const void *b) { const int x = *
 static inline double mk_cut_dot_(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline double mk_cut_t_(double da, double db) { double t = da / (da - db); return t < 0.001 ? 0.001 : t > 0.999 ? 0.999 : t; }
 static inline int mk_cut_root_(int *p, int a) { while (p[a] != a) a = p[a] = p[p[a]]; return a; }
+/* Keep the ordinary products; scale an extreme normal before taking its squared length. */
+static inline const double *mk_cut_scaled_normal_(const double *n, double scaled[3])
+{
+    const double m = fmax(fabs(n[0]), fmax(fabs(n[1]), fabs(n[2])));
+    if (isfinite(m) && (m > 0x1p511 || (m > 0 && m < 0x1p-511))) {
+        const int e = -ilogb(m);
+        for (int k = 0; k < 3; k++) scaled[k] = scalbn(n[k], e);
+        return scaled;
+    }
+    return n;
+}
 /* the unit normal nz of n and a basis (u, w) of the plane, u x w = nz */
 static inline void mk_cut_basis_(const double *n, double *nz, double *u, double *w)
 {
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1121) /* the squared raw normal can overflow or underflow */
+    double scaled[3];
+    n = mk_cut_scaled_normal_(n, scaled);
+#endif
     const double nn = sqrt(mk_cut_dot_(n, n));
     nz[0] = n[0] / nn, nz[1] = n[1] / nn, nz[2] = n[2] / nn;
     const double a[3] = {fabs(nz[0]) < 0.9 ? 1 : 0, fabs(nz[0]) < 0.9 ? 0 : 1, 0};
@@ -460,6 +475,10 @@ static inline int mk_cut_probe_init(mk_cut_probe *pr, const double *V, int nv, c
 {
     memset(pr, 0, sizeof *pr);
     if (!V || !T || !o || nv < 3 || nt < 4 || nt > INT_MAX / 3) return -1;
+    for (size_t i = 0; i < 3 * (size_t)nv; i++)
+        if (!isfinite(V[i])) return -1;
+    for (size_t i = 0; i < 3 * (size_t)nt; i++)
+        if (T[i] < 0 || T[i] >= nv) return -1;
     pr->V = V, pr->T = T, pr->nv = nv, pr->nt = nt, pr->snap = o->snap, pr->pick = -1;
     pr->nb = malloc(sizeof(int) * 3 * (size_t)nt), pr->seen = calloc((size_t)nt, sizeof(int)), pr->d = malloc(sizeof(double) * (size_t)nv);
     if (!pr->nb || !pr->seen || !pr->d) { mk_cut_probe_free(pr); return -1; }
@@ -512,7 +531,12 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
 #endif
     for (int k = 0; k < ncut; k++) {
         const double *n = N + 3 * k;
-        if (!isfinite(P[3 * k]) || !isfinite(P[3 * k + 1]) || !isfinite(P[3 * k + 2]) || !isfinite(n[0]) || !isfinite(n[1]) || !isfinite(n[2]) || !(mk_cut_dot_(n, n) > 0) || (!every && !(rmax[k] > 0)))
+#if defined(MK_MUTATE) && MK_MUTATE == 1122
+        const int zero = !(mk_cut_dot_(n, n) > 0); /* tiny nonzero normals refused */
+#else
+        const int zero = n[0] == 0 && n[1] == 0 && n[2] == 0;
+#endif
+        if (!isfinite(P[3 * k]) || !isfinite(P[3 * k + 1]) || !isfinite(P[3 * k + 2]) || !isfinite(n[0]) || !isfinite(n[1]) || !isfinite(n[2]) || zero || (!every && !(rmax[k] > 0)))
             MK_CUT_FAIL_(-1, k, "a bad argument: cut %d's point, normal or rmax", k);
     }
     nb = malloc(sizeof *nb * 3 * (size_t)nt), claim = malloc(sizeof *claim * (size_t)nt), seen = calloc((size_t)nt, sizeof *seen);
@@ -649,6 +673,11 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
     for (int l = 0; l < nloop; l++) {
         const int k = o->loopk[l];
         const double *dd = dk[k];
+        const double *n = N + 3 * k;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1123) /* raw normal in the snapped vertex projection */
+        double scaled[3];
+        n = mk_cut_scaled_normal_(n, scaled);
+#endif
         for (int i = 0; i < nlt[l]; i++) {
             const int t = lt[l][i], tn = lt[l][(i + 1) % nlt[l]];
             int e = 0;
@@ -657,7 +686,7 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             const int x = T[3 * t + e], y = T[3 * t + (e + 1) % 3];
             const int sv = mk_cut_on_(dd[x]) ? x : mk_cut_on_(dd[y]) ? y : -1;
             if (sv >= 0) {
-                const double *n = N + 3 * k, nn = sqrt(mk_cut_dot_(n, n));
+                const double nn = sqrt(mk_cut_dot_(n, n));
                 const double r[3] = {V[3 * sv] - o->Pc[3 * k], V[3 * sv + 1] - o->Pc[3 * k + 1], V[3 * sv + 2] - o->Pc[3 * k + 2]}, h = mk_cut_dot_(r, n) / nn;
 #if !(defined(MK_MUTATE) && MK_MUTATE == 430)
                 for (int j = 0; j < 3; j++) o->V[3 * sv + j] = V[3 * sv + j] - h * n[j] / nn; /* (430: left where it is) */

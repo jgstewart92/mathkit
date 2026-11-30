@@ -103,6 +103,11 @@ static inline int mk_corr_moments_(const double *x, const double *y, const doubl
     const double fx = mk_corr_f_(m->ex), fy = mk_corr_f_(m->ey), fw = mk_corr_f_(m->ew);
     mk_sum s0 = {0, 0}, s1 = {0, 0}, s2 = {0, 0};
     for (long i = 0; i < n; i++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1045
+        ; /* planted fault 1045: the sign read after the scaling */
+#else
+        if (w && w[i] < 0) return -1;
+#endif
         double wi = w ? mk_corr_mul_(w[i], fw, m->ew) : 1;
         if (!(wi >= 0)) return -1;
         if (!(wi > 0)) continue; /* its value, scaled by the others' power of two, could overflow: 0 times inf */
@@ -223,6 +228,11 @@ static inline int mk_ols_line(const double *x, const double *y, const double *w,
     const double bs = m.sxy / m.sxx; /* the slope in scaled units */
     f.slope = ldexp(bs, ey - ex);
     f.intercept = f.ymean - f.slope * f.xmean;
+#if defined(MK_MUTATE) && MK_MUTATE == 1046
+    ; /* planted fault 1046: an intercept past the range kept */
+#else
+    if (!isfinite(f.intercept) && isfinite(f.slope)) f.intercept = fma(-f.slope, f.xmean, f.ymean);
+#endif
     /* the residuals about the fitted line, a third pass: sxy^2 / sxx cancels against syy on a close fit */
     mk_sum r1 = {0, 0}, r2 = {0, 0};
     const double fx = mk_corr_f_(ex), fy = mk_corr_f_(ey), fw = mk_corr_f_(ew);
@@ -638,9 +648,10 @@ static inline int mk_theil_slope_f32(const float *x, const float *y, long n, con
 
 /* A running weighted mean and variance (West 1979) on data shifted by the first value of positive weight, as mk_welford:
    with every weight 1 each field is mk_welford's bit for bit (add and merge). n counts the values of positive weight, sw
-   and sw2 the weights' sum and the sum of their squares. */
-typedef struct { long n; double sw, sw2, mean, m2, min, max, shift, smean; } mk_wwelford;
-static inline void mk_wwelford_init(mk_wwelford *w) { *w = (mk_wwelford){0, 0, 0, 0, 0, INFINITY, -INFINITY, 0, 0}; }
+   and sw2 the weights' sum and the sum of their squares. wn2 also keeps sum (weight / sw)^2, so reliability variance
+   survives overflow or underflow of sw2 while sw and m2 remain representable. */
+typedef struct { long n; double sw, sw2, mean, m2, min, max, shift, smean, wn2; } mk_wwelford;
+static inline void mk_wwelford_init(mk_wwelford *w) { *w = (mk_wwelford){0, 0, 0, 0, 0, INFINITY, -INFINITY, 0, 0, 0}; }
 /* adds x with weight wt >= 0 (finite; 0 changes nothing). 0, or -1 for a negative or non-finite weight (w untouched). An
    infinite x makes the mean NaN from the next value on, as in mk_welford. */
 static inline int mk_wwelford_add(mk_wwelford *w, double x, double wt)
@@ -649,12 +660,27 @@ static inline int mk_wwelford_add(mk_wwelford *w, double x, double wt)
     if (wt == 0) return 0;
     if (w->n == 0) w->shift = x;
     w->n++;
+    const double oldsw = w->sw;
     w->sw += wt, w->sw2 += wt * wt;
+    const double r0 = oldsw / w->sw, r1 = wt / w->sw;
+    w->wn2 = w->wn2 * r0 * r0 + r1 * r1;
     double y = x - w->shift, d = y - w->smean;
+#if defined(MK_MUTATE) && MK_MUTATE == 1048
+    if (0) { /* planted fault 1048: a difference past the range taken as it is */
+#else
+    if (isfinite(x) && isfinite(w->mean) && (!isfinite(y) || !isfinite(d))) {
+#endif
+        const long double delta = (long double)x - w->mean;
+        w->mean = (1 - r1) * w->mean + r1 * x;
+        w->m2 = (double)((long double)w->m2 + wt * delta * ((long double)x - w->mean));
+        w->shift = 0, w->smean = w->mean;
+        w->min = fmin(w->min, x), w->max = fmax(w->max, x);
+        return 0;
+    }
 #if defined(MK_MUTATE) && MK_MUTATE == 579
     w->smean += d / (double)w->n; /* planted fault: the mean's step unweighted */
 #else
-    w->smean += d * wt / w->sw;
+    w->smean += isfinite(d * wt) ? d * wt / w->sw : d * (wt / w->sw);
 #endif
     w->m2 += wt * d * (y - w->smean);
     w->mean = w->shift + w->smean;
@@ -668,8 +694,22 @@ static inline void mk_wwelford_merge(mk_wwelford *a, const mk_wwelford *b)
     if (b->n == 0) return;
     if (a->n == 0) { *a = *b; return; }
     double sw = a->sw + b->sw, d = ((b->shift - a->shift) + b->smean) - a->smean;
+    if (!isfinite(d) && isfinite(a->mean) && isfinite(b->mean)) {
+        const double ra = a->sw / sw, rb = b->sw / sw;
+        const long double delta = (long double)b->mean - a->mean;
+        a->mean = a->mean * ra + b->mean * rb;
+        a->m2 = (double)((long double)a->m2 + b->m2 + delta * delta * ra * b->sw);
+        a->shift = 0, a->smean = a->mean;
+        a->wn2 = a->wn2 * ra * ra + b->wn2 * rb * rb;
+        a->n += b->n, a->sw = sw, a->sw2 += b->sw2;
+        a->min = fmin(a->min, b->min), a->max = fmax(a->max, b->max);
+        return;
+    }
     a->smean += d * (b->sw / sw);
-    a->m2 += b->m2 + d * d * (a->sw * b->sw / sw);
+    const double cross = a->sw * b->sw;
+    a->m2 += b->m2 + d * d * (isfinite(cross) && cross > 0 ? cross / sw : (a->sw / sw) * b->sw);
+    const double ra = a->sw / sw, rb = b->sw / sw;
+    a->wn2 = a->wn2 * ra * ra + b->wn2 * rb * rb;
     a->n += b->n, a->sw = sw, a->sw2 += b->sw2;
     a->mean = a->shift + a->smean;
     a->min = fmin(a->min, b->min), a->max = fmax(a->max, b->max);
@@ -683,7 +723,12 @@ static inline double mk_wwelford_var(const mk_wwelford *w, int kind)
 {
     if (kind == MK_WVAR_POP) return w->n > 0 ? w->m2 / w->sw : (double)NAN;
     if (kind == MK_WVAR_FREQ) return w->sw > 1 ? w->m2 / (w->sw - 1) : (double)NAN;
-    if (kind == MK_WVAR_REL) return w->n > 1 ? w->m2 / (w->sw - w->sw2 / w->sw) : (double)NAN;
+    if (kind == MK_WVAR_REL) return w->n > 1 ?
+#if defined(MK_MUTATE) && MK_MUTATE == 1047
+        w->m2 / (w->sw - w->sw2 / w->sw) : (double)NAN; /* planted fault 1047: sw2 whatever its range */
+#else
+        (isfinite(w->sw2) && w->sw2 >= DBL_MIN ? w->m2 / (w->sw - w->sw2 / w->sw) : (w->m2 / w->sw) / (1 - w->wn2)) : (double)NAN;
+#endif
     return NAN;
 }
 

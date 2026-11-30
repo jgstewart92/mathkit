@@ -20,8 +20,8 @@
    2. Where no vertex is inside, faces can still cross (an edge through a face between two outside corners) or sit
       nearer than gap. For each such pair (mk_bvh_box finds them), a corner behind the other face's plane, or within
       gap/2 of it, and over it, goes to gap in front along that face's normal; in a crossing with no corner over the
-      other face (an X), every corner behind the other's plane does. Near pairs are faces facing each other (normals
-      over 120 degrees apart), so a part's own curved surface is never one. MK_SEPVOL_PAIRS 0 leaves this step out: the
+      other face (an X), every corner behind the other's plane does. Near pairs have normals over 120 degrees apart.
+      In one part, faces wholly behind each other's planes bound material, so neither is pushed through the other. MK_SEPVOL_PAIRS 0 leaves this step out: the
       pairs are counted and reported, never pushed. A held part that runs through M with no vertex of M inside it (a
       ligament through a coarse muscle, a rib through a sheet) cannot be cleared by moving vertices; this step then
       squeezes M round it (a 0.4 mm plate through a cube of 2.5 mm faces takes a third of the cube's volume).
@@ -157,7 +157,7 @@ static inline int mk_sepvol_ok_(const double *V, int nv, const int *T, int nt)
 /* p covered by two parts of one mesh, p being just inside a part: the winding number at p is 2 or more. On a closed
    mesh (closed 1: every edge run as often each way) it is the clean rays' facings summed (mk_bvh_count_wind_), when
    they agree, whatever their parity: three parts over p read odd, and even can mean covered by nothing. Otherwise, or
-   when no ray is clean, mk_winding_number, O(triangles), over 1.5; except that on a mesh not closed, odd parity on
+   when no ray is clean, mk_winding_number, O(triangles), over 1.5; except that on an open mesh or when clean-ray winding counts disagree, odd parity on
    every clean ray and no ray's facings over 1 reads covered once, which keeps that cost from every vertex of an open
    mesh. mk_bvh_inside is not used here: its winding fallback reads a point inside two parts as inside. */
 static inline int mk_sepvol_two_(const mk_bvh *B, const double *p, int closed)
@@ -290,11 +290,21 @@ static inline int mk_sepvol_corners_(const double *VX, const int *X, const doubl
     }
     return n;
 }
+/* Are all three corners of X on the inner side of the outward plane of Y? */
+static inline int mk_sepvol_behind_(const double *V, const int *X, const int *Y, const double *nY)
+{
+    const double *a = V + 3 * (size_t)Y[0];
+    for (int k = 0; k < 3; k++) {
+        const double *p = V + 3 * (size_t)X[k];
+        if ((p[0]-a[0])*nY[0] + (p[1]-a[1])*nY[1] + (p[2]-a[2])*nY[2] > 0) return 0;
+    }
+    return 1;
+}
 /* crossing pairs of M's faces with each other (O M's own tree, VH NULL) or with H's (O H's tree): their count; faces
    that share a corner are not a pair. Faces of opposite facing (normals at over 120 degrees) nearer than gap/2 are a
    near pair: counted in *nnear. With acc, the pushes of each pair are gathered (mk_sepvol_corners_). -1: no memory. */
 static inline long mk_sepvol_pairs_(const double *V, const int *T, int nt, const mk_bvh *O, const double *VH, const int *TH, double gap,
-                                    double *acc, int *cnt, long *nnear)
+                                    double *acc, int *cnt, long *nnear, const int *part)
 {
     int cap = 64, *buf = malloc(sizeof *buf * (size_t)cap);
     long np = 0;
@@ -328,6 +338,12 @@ static inline long mk_sepvol_pairs_(const double *V, const int *T, int nt, const
             if (!cross) continue; /* 155: near pairs ignored */
 #endif
             if (!cross && !(nX[0] * nY[0] + nX[1] * nY[1] + nX[2] * nY[2] < -0.5)) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 1161
+            (void)part; /* count the two sides of a thin part as neighbours across a gap */
+#else
+            if (!cross && part && part[X[0]] == part[Y[0]] &&
+                mk_sepvol_behind_(V, X, Y, nY) && mk_sepvol_behind_(V, Y, X, nX)) continue;
+#endif
             int pushed = 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 154
             const int fall = 0; /* 154: no fallback for an X */
@@ -735,7 +751,7 @@ static inline void mk_sepvol_entry_(const mk_bvh *H, const mk_bvh *MB, const dou
    (HV[3 hnv], HT[3 hnt]). gap >= 0, step > 0, rings >= 0 as above, rounds >= 1. Returns 0 when it ran (rep->inside and
    rep->cross say whether anything is left: rounds may run out first, every move be refused, or MK_SEPVOL_CRUSH stop it;
    rep->status says so); -1 for a bad mesh (a size under 1, an index out of range, a coordinate not finite), gap or step
-   not finite or out of range, rings < 0, rounds < 1, or no memory (rep zeroed); -2 for a held mesh that cannot say
+   not finite or out of range, held smoothing's inverse variance or squared radius out of range, rings < 0, rounds < 1, or no memory (rep zeroed); -2 for a held mesh that cannot say
    inside from outside (rep->status and the held_ fields say why). On -1 and -2, V is as it came in. rep may be NULL. */
 static inline int mk_sepvol(double *V, int nv, const int *T, int nt, const double *HV, int hnv, const int *HT, int hnt, double gap,
                             double step, int rings, int rounds, mk_sepvol_report *rep)
@@ -801,6 +817,13 @@ static inline int mk_sepvol(double *V, int nv, const int *T, int nt, const doubl
     /* held mode's smoothing in space (step 3): its sigma, and the grid of cells 3 sigma across it looks for neighbours in */
     const double sig = held ? (MK_SEPVOL_SIGMA) * fmax(step, el / nt) : 0;
     if (sig > 0) {
+        /* The Gaussian needs a finite inverse variance and squared search radius. */
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1162)
+        if (!isfinite(0.5 / (sig * sig))) goto out;
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1172)
+        if (!isfinite((3 * sig) * (3 * sig))) goto out;
+#endif
         while (hn < nv && hn < 1 << 30) hn *= 2;
         if (!(head = malloc(sizeof *head * (size_t)hn)) || !(next = malloc(sizeof *next * (size_t)nv))) goto out;
     }
@@ -842,11 +865,15 @@ static inline int mk_sepvol(double *V, int nv, const int *T, int nt, const doubl
 #else
         const int pairs = (MK_SEPVOL_PAIRS) != 0;
 #endif
-        const long np = mk_sepvol_pairs_(V, T, nt, O, held ? HV : NULL, held ? HT : NULL, gap, pairs ? P : NULL, pc, &nnear);
+        const long np = mk_sepvol_pairs_(V, T, nt, O, held ? HV : NULL, held ? HT : NULL, gap, pairs ? P : NULL, pc, &nnear, pself);
         if (np < 0) goto out;
         if (round == 0) r.cross0 = np;
         /* a state that took too much of a part while what is left is not cleared: the best state before it stands */
-        if (closed && (nin || np)) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1088
+        if (closed && (nin || np)) { /* planted fault 1088: the crush test before a state is saved */
+#else
+        if (round && closed && (nin || np)) {
+#endif
             mk_sepvol_partvol_(V, T, nt, part, nv, pv);
 #if !(defined(MK_MUTATE) && MK_MUTATE == 220) /* 220: squeezed as far as the rounds go */
             if (mk_sepvol_loss_(pv0, pv, nv) > crush) {
@@ -1057,8 +1084,8 @@ static inline long mk_sepvol_xin_(const double *V, const int *S, int ns, const m
 #define MK_SEPVOL_PASSES 2 /* mk_sepvol_multi: passes over the held meshes */
 #endif
 /* Several held meshes in one call, each kept separate: M moved out of held mesh k (HV[k] with hnv[k] vertices, HT[k] with
-   hnt[k] faces, k < nh) by mk_sepvol, one mesh at a time, the one with the most inside vertices plus crossing pairs first
-   MK_SEPVOL_PASSES passes over the meshes that still have something left. Each is its own
+   hnt[k] faces, k < nh) by mk_sepvol, one mesh at a time, the one with the most inside vertices plus crossing pairs first.
+   MK_SEPVOL_PASSES passes run over the meshes that still have something left. Each is its own
    inside and outside: no union is formed, so held meshes that overlap or touch are taken, where their union would cross
    itself. A push out of one mesh can take M into another; the state handed back is the one after a push (or the input)
    with the fewest inside vertices plus crossing pairs summed over the meshes, so the sum never ends above the input's;

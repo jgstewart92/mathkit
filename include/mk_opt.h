@@ -1,6 +1,6 @@
 /* mathkit: minimization. Nelder-Mead (no derivatives, up to MK_NM_MAX parameters), Levenberg-Marquardt for sums of
    squares (Jacobian given or by forward differences), golden-section search on an interval, L-BFGS with a strong-Wolfe
-   line search (gradients given), CMA-ES (no derivatives; for rugged, rotated or ill-conditioned problems). Each finds a
+   line search (gradients given; where no step meets the curvature condition, the best sufficient decrease found), CMA-ES (no derivatives; for rugged, rotated or ill-conditioned problems). Each finds a
    low place, not necessarily the lowest: start from several places where that matters. Header only, C23; uses
    mk_linalg.h and mk_rng.h. */
 #ifndef MK_OPT_H
@@ -89,14 +89,14 @@ typedef void (*mk_jacfn)(const double *p, double *J, void *ctx);
 
 typedef struct {
     int iters;      /* outer iterations, default 200 */
-    double ftol;    /* stop when an accepted step lowers the cost by less than ftol of it, default 1e-12 */
+    double ftol;    /* stop below ftol * max(cost, 1) once damping <= 1e-9, default 1e-12 */
     double lambda0; /* first damping, default 1e-3 */
 } mk_lm_opts;
 
 /* Levenberg-Marquardt: minimize sum r_i^2 over p (n <= MK_LM_MAX). Marquardt's scaling, damping lambda * (diag(JTJ) +
    tiny), divided by 3 on success and multiplied by 4 on failure (10 when the damped system is not positive definite).
    jac may be NULL: forward differences with step sqrt(eps) * max(|p_j|, 1). Returns the final sum of squares, or -1 for
-   no memory or a size out of range. */
+   no memory, a size out of range or a non-finite final sum. */
 #define MK_LM_MAX 64
 static inline double mk_lm(mk_resfn res, mk_jacfn jac, void *ctx, int m, int n, double *p, const mk_lm_opts *o)
 {
@@ -157,7 +157,11 @@ static inline double mk_lm(mk_resfn res, mk_jacfn jac, void *ctx, int m, int n, 
         if (accepted != 1) break;
     }
     free(r);
-    return cost;
+#if defined(MK_MUTATE) && MK_MUTATE == 1150
+    return cost; /* planted fault: report a nonfinite final sum as a cost */
+#else
+    return isfinite(cost) ? cost : -1;
+#endif
 }
 
 /* golden-section search for a minimum of a unimodal f on [a, b], until the bracket is narrower than tol (absolute) or
@@ -166,16 +170,22 @@ typedef double (*mk_fn1)(double x, void *ctx);
 static inline double mk_golden(mk_fn1 f, void *ctx, double a, double b, double tol, double *fmin)
 {
     const double g = 0.61803398874989484820;
-    double x1 = b - g * (b - a), x2 = a + g * (b - a), f1 = f(x1, ctx), f2 = f(x2, ctx);
+#if defined(MK_MUTATE) && MK_MUTATE == 1072
+    double x1 = b - g * (b - a), x2 = a + g * (b - a); /* planted fault 1072: a width past the range kept */
+#else
+    double x1 = isfinite(b - a) ? b - g * (b - a) : (1 - g) * b + g * a;
+    double x2 = isfinite(b - a) ? a + g * (b - a) : (1 - g) * a + g * b;
+#endif
+    double f1 = f(x1, ctx), f2 = f(x2, ctx);
     for (int it = 0; it < 400 && fabs(b - a) > tol; it++) {
 #if defined(MK_MUTATE) && MK_MUTATE == 43
         if (f1 > f2) { /* planted fault: keeps the worse side */
 #else
         if (f1 < f2) {
 #endif
-            b = x2, x2 = x1, f2 = f1, x1 = b - g * (b - a), f1 = f(x1, ctx);
+            b = x2, x2 = x1, f2 = f1, x1 = isfinite(b - a) ? b - g * (b - a) : (1 - g) * b + g * a, f1 = f(x1, ctx);
         } else {
-            a = x1, x1 = x2, f1 = f2, x2 = a + g * (b - a), f2 = f(x2, ctx);
+            a = x1, x1 = x2, f1 = f2, x2 = isfinite(b - a) ? a + g * (b - a) : (1 - g) * a + g * b, f2 = f(x2, ctx);
         }
     }
     double x = f1 < f2 ? x1 : x2;
@@ -206,7 +216,8 @@ static inline double mk_ls_eval_(mk_fgfn fg, void *ctx, int n, const double *x, 
     return f;
 }
 /* a step satisfying the strong Wolfe conditions (Nocedal and Wright 2006, Algorithms 3.5 and 3.6; c1 1e-4, c2 0.9),
-   with safeguarded cubic interpolation in the zoom. 0 found (xn, gn, *fn hold it), -1 not. */
+   with safeguarded cubic interpolation in the zoom. 0 found (xn, gn, *fn hold it); 1 no such step, but the best
+   sufficient-decrease point found, short of the curvature condition (xn, gn, *fn hold it); -1 neither. */
 static inline int mk_wolfe_(mk_fgfn fg, void *ctx, int n, const double *x, double f0, double s0, const double *d, double a1,
                             double *xn, double *gn, double *fn, long *ev)
 {
@@ -242,7 +253,11 @@ static inline int mk_wolfe_(mk_fgfn fg, void *ctx, int n, const double *x, doubl
     if (lo > 0 && flo < f0) { /* the best sufficient-decrease point found, short of the curvature condition */
         double s;
         *fn = mk_ls_eval_(fg, ctx, n, x, d, lo, xn, gn, &s, ev);
-        return 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1040
+        return 0; /* planted fault 1040: the curvature condition reported as met */
+#else
+        return 1;
+#endif
     }
     return -1;
 }
@@ -312,7 +327,7 @@ static inline double mk_lbfgs(mk_fgfn fg, void *ctx, int n, double *x, mk_lbfgs_
             if (!(s0 < 0)) s0 = -gnorm; /* an infinite or NaN g: the search fails at once (-1) */
         }
         double a1 = used ? 1 : fmin(1, -s0), fnew;
-        if (mk_wolfe_(fg, ctx, n, x, f, s0, d, a1, xn, gn, &fnew, &ev)) {
+        if (mk_wolfe_(fg, ctx, n, x, f, s0, d, a1, xn, gn, &fnew, &ev) < 0) { /* 1: a sufficient decrease is taken */
             if (used) { used = 0; continue; } /* retry once from steepest descent */
             status = -1;
             break;
@@ -400,7 +415,11 @@ static inline double mk_cmaes(mk_fn fn, void *ctx, int n, double *x, mk_cmaes_op
     long ev = 1;
     for (int i = 0; i < n; i++) best[i] = m[i];
     int status = 2;
-    for (long gen = 0; ev < maxev; gen++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1073
+    for (long gen = 0; ev < maxev; gen++) { /* planted fault 1073: a generation past the budget */
+#else
+    for (long gen = 0; maxev - ev >= lam; gen++) {
+#endif
         if (fbest <= ftarget) { status = 0; break; }
         for (int k = 0; k < lam; k++) {
             double *z = Z + (size_t)k * n, *y = Yk + (size_t)k * n;

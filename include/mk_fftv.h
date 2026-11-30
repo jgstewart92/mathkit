@@ -659,16 +659,27 @@ static inline void mk_fftv_chirp_(double complex *y, const double complex *x, co
 static inline int mk_fftv_c(const mk_fftv *p, double complex *a, double complex *work, int inverse)
 {
     if (!p->tw || !a) return -1;
+    double largest = 0;
+    for (int i = 0; i < p->n; i++) largest = fmax(largest, fmax(fabs(creal(a[i])), fabs(cimag(a[i]))));
+    int e = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1057
+    (void)largest; /* planted fault 1057: never scaled */
+#else
+    if (isfinite(largest) && largest > 0x1p900) (void)frexp(largest, &e);
+#endif
     if (!p->w) { /* the passes, in place on a with work (or n values of its own) */
         double complex *buf = work;
         if (!buf && !(buf = aligned_alloc(64, (sizeof *buf * (size_t)p->n + 63) / 64 * 64))) return -1;
+        if (e) for (int i = 0; i < p->n; i++) a[i] = CMPLX(scalbn(creal(a[i]), -e), scalbn(cimag(a[i]), -e));
         mk_fftv_run_(p, a, buf, inverse);
+        if (e) for (int i = 0; i < p->n; i++) a[i] = CMPLX(scalbn(creal(a[i]), e), scalbn(cimag(a[i]), e));
         if (!work) free(buf);
         return 0;
     }
     const size_t n = (size_t)p->n, M = (size_t)p->L;
     double complex *A = aligned_alloc(64, (sizeof *A * 2 * M + 63) / 64 * 64); /* Bluestein's scratch, as mk_fftm_c's; work is not used */
     if (!A) return -1;
+    if (e) for (int i = 0; i < p->n; i++) a[i] = CMPLX(scalbn(creal(a[i]), -e), scalbn(cimag(a[i]), -e));
     double complex *S = A + M; /* after the test: an offset from NULL is undefined */
 #if defined(MK_MUTATE) && MK_MUTATE == 715
     const double cj = 1; /* planted fault: the inverse without its conjugates */
@@ -681,6 +692,7 @@ static inline int mk_fftv_c(const mk_fftv *p, double complex *a, double complex 
     mk_fftv_chirp_(A, A, p->bh, M, 1, 1);
     mk_fftv_run_(p, A, S, 1);
     mk_fftv_chirp_(a, A, p->w, n, 1, cj);
+    if (e) for (int i = 0; i < p->n; i++) a[i] = CMPLX(scalbn(creal(a[i]), e), scalbn(cimag(a[i]), e));
     free(A);
     return 0;
 }

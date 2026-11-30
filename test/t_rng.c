@@ -8,6 +8,21 @@
 #endif
 #include "t.h"
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static uint64_t inverse_odd_(uint64_t a) { uint64_t x = 1; for (int k = 0; k < 6; k++) x *= 2 - a * x; return x; }
+static void end_rows(void)
+{
+    mk_rng lo = {.s = {1, 0, 0, 0}}, hi = {.s = {1, mk_rotl64(UINT64_MAX * inverse_odd_(9), 57) * inverse_odd_(5), 0, 0}}, copy;
+    copy = lo;
+    int ok = mk_rng_u01(&lo) == 0x1p-53 && mk_rng_u53(&copy) == 0;
+    copy = hi;
+    ok &= mk_rng_u01(&hi) == 1 && mk_rng_u53(&copy) == 1 - 0x1p-53;
+    CHECK(ok, "states whose next word is 0 and 2^64 - 1: mk_rng_u01 2^-53 and 1, mk_rng_u53 0 and 1 - 2^-53");
+}
 int main(void)
 {
     /* xoshiro256** from state {1, 2, 3, 4}: the first four outputs of the authors' reference code (Blackman and Vigna
@@ -65,5 +80,17 @@ int main(void)
         mk_rng_seed(&g0, 7, 0);
         CHECK(mk_rng_below(&g0, 0) == 0, "below(0) returns 0 instead of dividing by zero");
     }
+    { /* mk_rng_seed2: adjacent streams share no starting word (mk_rng_seed's do: stream r + 1's words 0-2 are r's 1-3) */
+        long shared = 0, old = 0;
+        for (uint64_t r = 0; r < 4096; r++) {
+            mk_rng a, b, c, d;
+            mk_rng_seed2(&a, 81401, r), mk_rng_seed2(&b, 81401, r + 1);
+            mk_rng_seed(&c, 81401, r), mk_rng_seed(&d, 81401, r + 1);
+            for (int i = 0; i < 4; i++)
+                for (int j = 0; j < 4; j++) shared += a.s[i] == b.s[j], old += c.s[i] == d.s[j];
+        }
+        CHECK(shared == 0 && old == 3 * 4096, "mk_rng_seed2, 4096 adjacent stream pairs: %ld starting words shared (0); mk_rng_seed's share %ld (3 a pair)", shared, old);
+    }
+    end_rows();
     return wrong;
 }

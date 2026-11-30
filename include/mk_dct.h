@@ -134,7 +134,7 @@ static inline void mk_dct4_line_(const mk_dct *p, double *x, ptrdiff_t s, double
     }
 #undef MK_DCT_IN_
 }
-static inline int mk_dct_pair(const mk_dct *p, double *a, double *b, ptrdiff_t s, double scale, double complex *work)
+static inline int mk_dct_pair_unscaled_(const mk_dct *p, double *a, double *b, ptrdiff_t s, double scale, double complex *work)
 {
     if (!p->n) return -1;
     const int n = p->n, t = p->type;
@@ -237,6 +237,34 @@ static inline int mk_dct_pair(const mk_dct *p, double *a, double *b, ptrdiff_t s
 #undef MK_DCT_B_
     return 0;
 }
+static inline int mk_dct_pair(const mk_dct *p, double *a, double *b, ptrdiff_t s, double scale, double complex *work)
+{
+    if (!p->n) return -1;
+    double largest = 0;
+    for (int j = 0; j < p->n; j++) {
+        largest = fmax(largest, fabs(a[j * s]));
+        if (b) largest = fmax(largest, fabs(b[j * s]));
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 1049
+    if (1) /* planted fault 1049: never scaled */
+#else
+    if (!(isfinite(largest) && largest > 0x1p900 && isfinite(scale)))
+#endif
+        return mk_dct_pair_unscaled_(p, a, b, s, scale, work);
+    int e, es;
+    (void)frexp(largest, &e);
+    double f = frexp(scale, &es);
+    for (int j = 0; j < p->n; j++) {
+        a[j * s] = scalbn(a[j * s], -e);
+        if (b) b[j * s] = scalbn(b[j * s], -e);
+    }
+    int rc = mk_dct_pair_unscaled_(p, a, b, s, f, work);
+    for (int j = 0; j < p->n; j++) {
+        a[j * s] = scalbn(a[j * s], e + es);
+        if (b) b[j * s] = scalbn(b[j * s], e + es);
+    }
+    return rc;
+}
 /* log2 of the 2-norm of x[j s], j < n: -inf for a zero line, NaN for one holding a value not finite */
 static inline double mk_dct_lnorm_(const double *x, int n, ptrdiff_t s)
 {
@@ -273,6 +301,14 @@ static inline int mk_dct_pairsz_(const mk_dct *p, double *a, double *b, ptrdiff_
     if (!b || p->type == MK_DCT_IV || p->type == MK_DST_IV) return mk_dct_pair(p, a, b, s, scale, work);
     const int n = p->n;
     const double la = mk_dct_lnorm_(a, n, s), lb = mk_dct_lnorm_(b, n, s);
+#if defined(MK_MUTATE) && MK_MUTATE == 1050
+    if (0) { /* planted fault 1050: a line past 2^900 paired */
+#else
+    if (fmax(la, lb) > 900) {
+#endif
+        mk_dct_pair(p, a, NULL, s, scale, work);
+        return mk_dct_pair(p, b, NULL, s, scale, work);
+    }
     if (isnan(la) || isnan(lb) || fabs(la - lb) <= 1.5) return mk_dct_pair(p, a, b, s, scale, work);
     if (la == -(double)INFINITY || lb == -(double)INFINITY) {
         double *z = la == -(double)INFINITY ? a : b;

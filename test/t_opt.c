@@ -15,6 +15,7 @@ static double quad4(const double *p, void *ctx)
 }
 static void rosen_r(const double *p, double *r, void *ctx) { (void)ctx; r[0] = 10 * (p[1] - p[0] * p[0]), r[1] = 1 - p[0]; }
 static void rosen_j(const double *p, double *J, void *ctx) { (void)ctx; J[0] = -20 * p[0], J[1] = 10, J[2] = -1, J[3] = 0; }
+static void nonfinite_r(const double *p, double *r, void *ctx) { r[0] = p[0], r[1] = *(const double *)ctx; }
 enum { M = 40 };
 static void exp_r(const double *p, double *r, void *ctx)
 {
@@ -128,6 +129,38 @@ static double spiked(const double *p, void *ctx)
     nm_n++;
     return p[0] == 0.5 && p[1] == 0.25 ? 100 : p[0] * p[0] + p[1] * p[1];
 }
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static double abs_fn_(double x, void *ctx) { (void)ctx; return fabs(x); }
+static double count_fn_(const double *x, void *ctx) { ++*(int *)ctx; return 1 + x[0] * x[0]; }
+static double sharp_min_(const double *x, double *g, void *ctx)
+{
+    (void)ctx;
+    const long double dx = (long double)x[0] - (1 + 0x1p-53L), f = sqrtl(dx * dx + 0x1p-140L);
+    g[0] = (double)(dx / f);
+    return (double)f;
+}
+static void range_rows(void)
+{
+    double fv = 0;
+    const double z = mk_golden(abs_fn_, NULL, -0x1p1023, 0x1p1023, 1e-6, &fv);
+    CHECK(isfinite(z) && fv == fabs(z) && fabs(z) < 0x1p1022, "mk_golden of |x| on [-2^1023, 2^1023] (its width past the range): %.3g, finite and lower than the ends", z);
+    int calls = 0;
+    double x = 10;
+    mk_cmaes_opts o = {0};
+    o.lambda = 8, o.maxevals = 10, o.seed = 42;
+    const double f = mk_cmaes(count_fn_, &calls, 1, &x, &o);
+    CHECK(isfinite(f) && calls <= 10 && o.evals == calls, "mk_cmaes, population 8, at most 10 calls: %d calls, %ld counted", calls, o.evals);
+    const double start = 0, direction = 1;
+    double g0, xn, gn, fn;
+    const double f0 = sharp_min_(&start, &g0, NULL);
+    long ev = 0;
+    const int rc = mk_wolfe_(sharp_min_, NULL, 1, &start, f0, g0, &direction, 2, &xn, &gn, &fn, &ev);
+    CHECK(rc != 0 || (fabs(gn) <= -0.9 * g0 && fn <= f0 + 1e-4 * xn * g0), "the line search on a minimum narrower than the doubles: %d, the slope at its step %.3g; 0 only where the curvature condition holds (1: sufficient decrease alone)", rc, gn);
+}
 int main(void)
 {
     { /* Nelder-Mead's shrink, one iteration: the points asked for, exactly */
@@ -151,6 +184,14 @@ int main(void)
           "Nelder-Mead, a 4-D coupled quadratic: (%.5f, %.5f, %.5f, %.5f), f %.2g", q[0], q[1], q[2], q[3], f4);
 
     double r1[2] = {-1.2, 1}, r2[2] = {-1.2, 1};
+    {
+        double p0 = 3, bad = NAN;
+        double cost = mk_lm(nonfinite_r, NULL, &bad, 2, 1, &p0, NULL);
+        CHECK(cost == -1 && p0 == 3, "Levenberg-Marquardt with a NaN residual at the start: cost %g (-1), parameter %g (3)", cost, p0);
+        bad = 0x1p1023;
+        cost = mk_lm(nonfinite_r, NULL, &bad, 2, 1, &p0, NULL);
+        CHECK(cost == -1 && p0 == 3, "Levenberg-Marquardt with a finite residual whose square overflows: cost %g (-1), parameter %g (3)", cost, p0);
+    }
     double c1 = mk_lm(rosen_r, rosen_j, NULL, 2, 2, r1, NULL), c2 = mk_lm(rosen_r, NULL, NULL, 2, 2, r2, NULL);
     CHECK(c1 < 1e-20 && fabs(r1[0] - 1) < 1e-10 && fabs(r1[1] - 1) < 1e-10, "Levenberg-Marquardt, Rosenbrock residuals, given Jacobian: (%.12f, %.12f), cost %.2g", r1[0], r1[1], c1);
     CHECK(c2 < 1e-20 && fabs(r2[0] - 1) < 1e-8 && fabs(r2[1] - 1) < 1e-8, "the same by finite differences: (%.12f, %.12f), cost %.2g", r2[0], r2[1], c2);
@@ -328,5 +369,6 @@ int main(void)
               "a refusal after a run counts 0: cmaes lambda 1 %ld evaluations (the run %ld), lbfgs n -1 %ld and %d iterations (the run %ld)", o1.evals, ran, o2.evals,
               o2.iters_used, ran2);
     }
+    range_rows();
     return wrong;
 }

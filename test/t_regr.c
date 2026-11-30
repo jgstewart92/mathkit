@@ -245,11 +245,11 @@ int main(void)
     }
     { /* a finite lo whose components' sum overflows is accepted */
         const int n[3] = {2, 2, 2};
-        const double lo[3] = {DBL_MAX, DBL_MAX, 0};
+        const double lo[3] = {0x1p1023, 0x1p1023, 0};
         const float F[8] = {-1, 1, 1, 1, 1, 1, 1, 1};
         mk_gmesh o;
-        const int r = mk_mtet(F, n, lo, 1.0, &o);
-        CHECK(r == 0 && o.nv > 0, "mk_mtet with lo (DBL_MAX, DBL_MAX, 0), finite: returns %d, %d vertices", r, o.nv);
+        const int r = mk_mtet(F, n, lo, 0x1p1000, &o);
+        CHECK(r == 0 && o.nv > 0, "mk_mtet with finite lo whose sum overflows and resolvable spacing: returns %d, %d vertices", r, o.nv);
         mk_gmesh_free(&o);
     }
     { /* a node past DBL_MAX: refused, or every coordinate finite */

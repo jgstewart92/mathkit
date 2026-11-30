@@ -36,6 +36,28 @@ static int descending(const double *s, int k)
     return 1;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    double mat[6], values[3], vectors[9];
+    for (int i = 0; i < 4; i++) mat[i] = 0x1p1023;
+    CHECK(mk_svd(mat, 2, 2, vectors, values, NULL) == -1, "mk_svd of the 2 x 2 matrix of 2^1023s (its value 2^1024 past the range): -1");
+    for (int i = 0; i < 4; i++) mat[i] = 0x1p1023;
+    CHECK(mk_svd(mat, 1, 4, NULL, values, NULL) == -1, "mk_svd of the 1 x 4 row of 2^1023s: -1");
+    int ok = 1;
+    for (int tall = 0; tall < 2; tall++) {
+        const int m = tall ? 3 : 2, n = tall ? 2 : 3;
+        double a[6] = {1, 2, 3, 4, 5, 7}, b[6], c[6], u[6], uonly[6], vt[6], vonly[6], s[2], sb[2], sc[2];
+        memcpy(b, a, sizeof a), memcpy(c, a, sizeof a);
+        ok &= mk_svd(a, m, n, u, s, vt) >= 0 && mk_svd(b, m, n, uonly, sb, NULL) >= 0 && mk_svd(c, m, n, NULL, sc, vonly) >= 0;
+        ok &= !memcmp(u, uonly, (size_t)m * 2 * sizeof(double)) && !memcmp(vt, vonly, (size_t)n * 2 * sizeof(double)) && !memcmp(s, sb, sizeof s) && !memcmp(s, sc, sizeof s);
+    }
+    CHECK(ok, "mk_svd with u alone and with vt alone: the same vectors and values as with both, 3 x 2 and 2 x 3");
+}
 int main(void)
 {
     double s0[1];
@@ -158,5 +180,6 @@ int main(void)
         double b[6] = {1, 2, NAN, 4, 5, 6}, c[6] = {1, 2, 3, INFINITY, 5, 6};
         CHECK(mk_svd(b, 2, 3, NULL, s, NULL) == -1 && mk_svd(c, 3, 2, NULL, s, NULL) == -1, "a NaN or infinite entry: refused (-1)");
     }
+    range_rows();
     return wrong;
 }

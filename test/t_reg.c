@@ -107,6 +107,25 @@ static void t_onsurf(const tm_mesh *m, int t, double u, double v, double *p)
     for (int k = 0; k < 3; k++) p[k] = a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string.h>
+static void range_rows(void)
+{
+#if defined(MK_ICP_W_) || defined(MK_REG_NOINLINE_)
+    CHECK(0, "mk_reg.h's own macros (MK_ICP_W_, MK_REG_NOINLINE_) undefined after it");
+#else
+    CHECK(1, "mk_reg.h's own macros (MK_ICP_W_, MK_REG_NOINLINE_) undefined after it");
+#endif
+    const double X[6] = {0, 0, 0, 0x1p1000, 0, 0}, Y[6] = {0, 0, 0, 0x1p1001, 0, 0}, w[2] = {0x1p1000, 0x1p-1000};
+    mk_sim T = mk_sim_identity(), before = T;
+    mk_reg_info info;
+    const int r = mk_reg_horn(X, Y, w, 2, MK_REG_SCALE, &T, &info);
+    CHECK((r == 0 && T.s == 2) || (r == -1 && !memcmp(&T, &before, sizeof T)), "mk_reg_horn, weights 2^1000 and 2^-1000 (the second lost in its scaling): %d, scale %.17g (-1 and T untouched, or scale 2)", r, T.s);
+}
 int main(void)
 {
     enum { N = 60 };
@@ -769,5 +788,6 @@ int main(void)
     }
 #endif
     mk_bvh_free(&B), mk_bvh_free(&Bc), tm_free(&M), free(Vc), free(Tc);
+    range_rows();
     return wrong;
 }

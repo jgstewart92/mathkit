@@ -138,22 +138,35 @@ static inline int mk_fft3_c(double complex *a, int n1, int n2, int n3, int inver
     int nn[3] = {n1, n2, n3}, mx = n1 > n2 ? n1 : n2;
     mx = mx > n3 ? mx : n3;
     /* refuse before touching the data */
-    for (int ax = 0; ax < 3; ax++) if (nn[ax] < 1 || (nn[ax] & (nn[ax] - 1))) return -1;
+    for (int ax = 0; ax < 3; ax++) if (nn[ax] < 1 || nn[ax] > (1 << 29) || (nn[ax] & (nn[ax] - 1))) return -1;
     size_t stride[3] = {1, (size_t)n1, (size_t)n1 * n2};
     double complex *line = malloc(sizeof *line * (size_t)mx);
     if (!line) return -1;
+    mk_fft plans[3] = {{0}};
+#if defined(MK_MUTATE) && MK_MUTATE == 1056
+    for (int ax = 0; ax < 1; ax++) { /* planted fault 1056: the later axes planned after the first is transformed */
+#else
     for (int ax = 0; ax < 3; ax++) {
-        mk_fft p;
-        if (mk_fft_plan(&p, nn[ax])) { free(line); return -1; }
+#endif
+        if (mk_fft_plan(&plans[ax], nn[ax])) {
+            for (int j = 0; j < ax; j++) mk_fft_free(&plans[j]);
+            free(line);
+            return -1;
+        }
+    }
+    for (int ax = 0; ax < 3; ax++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1056
+        if (ax && mk_fft_plan(&plans[ax], nn[ax])) { free(line); return -1; }
+#endif
         int o1 = (ax + 1) % 3, o2 = (ax + 2) % 3;
         for (int u = 0; u < nn[o1]; u++)
             for (int v = 0; v < nn[o2]; v++) {
                 size_t base = (size_t)u * stride[o1] + (size_t)v * stride[o2];
                 for (int t = 0; t < nn[ax]; t++) line[t] = a[base + (size_t)t * stride[ax]];
-                mk_fft_c(&p, line, inverse);
+                mk_fft_c(&plans[ax], line, inverse);
                 for (int t = 0; t < nn[ax]; t++) a[base + (size_t)t * stride[ax]] = line[t];
             }
-        mk_fft_free(&p);
+        mk_fft_free(&plans[ax]);
     }
     free(line);
     return 0;
@@ -626,7 +639,7 @@ static inline void mk_fftm_x_(const mk_fftm *p, double complex *a, double comple
         a[k] = CMPLX(creal(z), cj * cimag(z));
     }
 }
-static inline void mk_fftm_c(const mk_fftm *p, double complex *a, double complex *work, int inverse)
+static inline void mk_fftm_unscaled_(const mk_fftm *p, double complex *a, double complex *work, int inverse)
 {
     if (p->n <= 4 && p->n != 3) { /* n 1, 2 and 4: the same sums as their one pass, without its calls */
         const double e = inverse ? 1 : -1;
@@ -644,5 +657,21 @@ static inline void mk_fftm_c(const mk_fftm *p, double complex *a, double complex
     double complex *scr = malloc(sizeof *scr * mk_fftm_scratch_(p));
     mk_fftm_x_(p, a, work, scr, inverse);
     free(scr);
+}
+static inline void mk_fftm_c(const mk_fftm *p, double complex *a, double complex *work, int inverse)
+{
+    double largest = 0;
+    for (int i = 0; i < p->n; i++) largest = fmax(largest, fmax(fabs(creal(a[i])), fabs(cimag(a[i]))));
+    int e = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1057
+    if (0) { /* planted fault 1057: never scaled */
+#else
+    if (isfinite(largest) && largest > 0x1p900) {
+#endif
+        (void)frexp(largest, &e);
+        for (int i = 0; i < p->n; i++) a[i] = CMPLX(scalbn(creal(a[i]), -e), scalbn(cimag(a[i]), -e));
+    }
+    mk_fftm_unscaled_(p, a, work, inverse);
+    if (e) for (int i = 0; i < p->n; i++) a[i] = CMPLX(scalbn(creal(a[i]), e), scalbn(cimag(a[i]), e));
 }
 #endif

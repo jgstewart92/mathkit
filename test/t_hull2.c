@@ -113,6 +113,40 @@ static long double ref_dist(const double *P, const int *h, int nh, const double 
     return out ? d : -d;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* f run in a child process: a crash or a sanitizer's stop there fails the row, not the test */
+static int kid_ok_(int (*f)(void))
+{
+    fflush(NULL);
+    const pid_t pid = fork();
+    if (pid == 0) _Exit(f() ? 0 : 1);
+    if (pid < 0) return 0;
+    int s = 0;
+    return waitpid(pid, &s, 0) == pid && WIFEXITED(s) && WEXITSTATUS(s) == 0;
+}
+
+static int hull_count(void)
+{
+    volatile int n = INT_MAX / 2 + 1;
+    double p[2] = {0, 0};
+    int h = -1;
+    return mk_hull2(p, n, &h, NULL) == -1;
+}
+static void range_rows(void)
+{
+    const double P[6] = {0, 0, 0x1p500, 0, 0, 0x1p500}, q[2] = {0x1p600, 0x1p600};
+    const int h[3] = {0, 1, 2};
+    const double d = mk_hull2_dist(P, h, 3, q);
+    CHECK(isnan(d) || (d > 0 && isfinite(d)), "mk_hull2_dist of (2^600, 2^600) from a triangle of side 2^500: %.3g (NaN: past 2^500), not 0", d);
+    CHECK(kid_ok_(hull_count), "mk_hull2 given INT_MAX / 2 + 1 points: -1 before 2 n is formed (an int's overflow shows under -fsanitize=undefined)");
+}
 int main(void)
 {
     /* 1. the orientation test on points a few units in the last place off a line: Kettner et al.'s grid near (0.5,
@@ -331,5 +365,6 @@ int main(void)
         CHECK(mf == 7 && fabs(dpi + 0.1175 / sqrt(1.0025)) < 1e-15 && fabs(dfr - 0.0825 / sqrt(1.0025)) < 1e-15 && fabs(dro - hypot(0.2 - 0.14, -0.2 + 0.13)) < 1e-15,
               "a support polygon of 8 contacts: %d corners; the centre inside by %.6f, 0.2 forward outside by %.6f, past a corner %.6f", mf, -dpi, dfr, dro);
     }
+    range_rows();
     return wrong;
 }

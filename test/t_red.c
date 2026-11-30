@@ -120,6 +120,30 @@ static wf ref_wf(const double *x, long n)
 }
 static int same(double a, double b) { return !memcmp(&a, &b, sizeof a); }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    const double x[2] = {0x1p1023, -0x1p1023};
+    mk_welford W;
+    const int r = mk_red_welford(x, 2, &W);
+    CHECK(r == 0 && W.mean == 0, "mk_red_welford of 2^1023 and -2^1023: mean %.17g (0)", W.mean);
+    /* n zeros, the last of the other sign: min -0 and max +0 either way, as mk_red_min and mk_red_max order them */
+    static double z[70001];
+    const long ns[4] = {2, 257, 1025, 70001};
+    int bad = 0;
+    for (int q = 0; q < 4; q++)
+        for (int s = 0; s < 2; s++) {
+            for (long i = 0; i < ns[q]; i++) z[i] = s ? -0.0 : 0.0;
+            z[ns[q] - 1] = s ? 0.0 : -0.0;
+            mk_welford w;
+            bad += mk_red_welford(z, ns[q], &w) != 0 || w.min != 0 || !signbit(w.min) || w.max != 0 || signbit(w.max);
+        }
+    CHECK(!bad, "mk_red_welford of n zeros (2 to 70,001), the last of the other sign: min -0 and max +0 (%d of 8 wrong)", bad);
+}
 int main(void)
 {
     static const long ns[] = {0, 1, 255, 1000, 1025, 4097, 262145, 3000017};
@@ -201,5 +225,6 @@ int main(void)
               "no array refused (NaN, or -1), none needed for n 0");
     }
     free(x), free(y), free(xf), free(yf);
+    range_rows();
     return wrong;
 }

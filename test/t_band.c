@@ -18,6 +18,37 @@ static void rband(double *B, double *A, int n, int bw)
         }
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* f run in a child process: a crash or a sanitizer's stop there fails the row, not the test */
+static int kid_ok_(int (*f)(void))
+{
+    fflush(NULL);
+    const pid_t pid = fork();
+    if (pid == 0) _Exit(f() ? 0 : 1);
+    if (pid < 0) return 0;
+    int s = 0;
+    return waitpid(pid, &s, 0) == pid && WIFEXITED(s) && WEXITSTATUS(s) == 0;
+}
+
+static int band_stride(void)
+{
+    double B[2] = {4, 0}, b[2] = {4, 0};
+    volatile int bw = INT_MAX, n = 1;
+    if (mk_band_chol(B, n, bw, n) != 0 || B[0] != 2) return 0;
+    mk_band_solve(B, n, bw, b);
+    return b[0] == 1;
+}
+static void range_rows(void)
+{
+    CHECK(kid_ok_(band_stride), "one column of bandwidth INT_MAX factored and solved (4 x = 4: x 1), the column stride bw + 1 in size_t (an int's overflow shows under -fsanitize=undefined)");
+}
 int main(void)
 {
     int cases[][2] = {{1, 0}, {5, 0}, {6, 1}, {7, 2}, {30, 3}, {64, 7}, {200, 10}, {9, 8}, {9, 20}};
@@ -98,5 +129,6 @@ int main(void)
         double E[2] = {1, 1};
         CHECK(mk_band_chol(E, 2, 0, 3) == -1 && mk_band_chol(E, 2, -1, 2) == -1 && mk_band_chol(E, -1, 0, 0) == -1, "nstop past n, bw -1, n -1: refused");
     }
+    range_rows();
     return wrong;
 }

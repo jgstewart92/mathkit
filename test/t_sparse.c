@@ -96,6 +96,37 @@ static void lapscaled(mk_csr *A, int m, double s)
     for (int e = 0; e < A->rowptr[A->n]; e++) A->val[e] *= s;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    int rp[4] = {0, 1, 2, 3}, ci[3] = {0, 1, 2};
+    double av[3] = {1, 1, 1}, rhs[3] = {1, 1, 1}, x[3] = {1e160, 1e160, 1e160}, rel;
+    mk_csr A = {3, rp, ci, av};
+    int it, r = mk_cg(&A, rhs, x, MK_PC_NONE, 1e-12, 20, &it, &rel);
+    CHECK(r == 0 && x[0] == 1 && x[1] == 1 && x[2] == 1 && rel == 0, "CG on I x = 1 from x 1e160 (r.r past the range): %d, x (%.17g, %.17g, %.17g), relres %.3g", r, x[0], x[1], x[2], rel);
+    for (int i = 0; i < 3; i++) x[i] = 1e160;
+    r = mk_bicgstab(&A, rhs, x, MK_PC_NONE, 1e-12, 20, &it, &rel);
+    CHECK(r == 0 && x[0] == 1 && x[1] == 1 && x[2] == 1 && rel == 0, "BiCGSTAB on I x = 1 from x 1e160: %d, x (%.17g, %.17g, %.17g), relres %.3g", r, x[0], x[1], x[2], rel);
+    for (int i = 0; i < 3; i++) rhs[i] = 1e-300, x[i] = 1e10;
+    r = mk_cg(&A, rhs, x, MK_PC_NONE, 1e-12, 20, &it, &rel);
+    CHECK(r == 0 && x[0] == rhs[0] && rel == 0, "CG on I x = 1e-300 from x 1e10: %d, x %.17g, relres %.3g", r, x[0], rel);
+    A.n = 2, rhs[0] = 1, rhs[1] = 0x1p-700, x[0] = 1, x[1] = 0;
+    r = mk_cg(&A, rhs, x, MK_PC_NONE, 0x1p-800, 0, &it, &rel);
+    CHECK(r != 0 && rel == 0x1p-700, "CG, maxit 0, a true residual 2^-700 of b (its square underflows): %d (not 0), relres %a (2^-700)", r, rel);
+    x[0] = 1, x[1] = 0;
+    r = mk_bicgstab(&A, rhs, x, MK_PC_NONE, 0x1p-800, 0, &it, &rel);
+    CHECK(r != 0 && rel == 0x1p-700, "BiCGSTAB, the same: %d (not 0), relres %a (2^-700)", r, rel);
+    int lr[3] = {0, 2, 4}, lc[4] = {0, 1, 0, 1};
+    double lv[4] = {1, -1, -1, 1};
+    mk_csr L = {2, lr, lc, lv};
+    rhs[0] = rhs[1] = 1, x[0] = x[1] = 0;
+    r = mk_cg(&L, rhs, x, MK_PC_NONE | MK_PC_MEANFREE, 1e-12, 10, &it, &rel);
+    CHECK(r != 0 && rel == 1, "mean-free CG on a 2-node Neumann Laplacian with b (1, 1), no mean-free part: %d (not 0), relres %a (1, the true residual)", r, rel);
+}
 int main(void)
 {
     enum { M = 30, N = M * M };
@@ -285,6 +316,22 @@ int main(void)
         CHECK(e8 == -1 && B.n == 0 && !B.rowptr && !B.col, "bsr3 with no memory resets *A (%d, A.n %d)", e8, B.n);
         int e8b = mk_csr_from_bsr3_lower(&B, -1, brow + 1, bcol, blow), e8c = mk_csr_from_bsr3_lower(&B, INT_MAX / 3 + 1, brow, bcol, blow);
         CHECK(e8b == -1 && e8c == -1, "bsr3 refuses nb -1 and nb past INT_MAX / 3 before reading row[nb]");
+        { /* A decreasing block-row offset with all payloads present and all indices in range. */
+            int rows[4] = {0, 1, 0, 3}, cols[3] = {0, 2, 2};
+            double blocks[27] = {0};
+            int rc = mk_csr_from_bsr3_lower(&B, 3, rows, cols, blocks);
+            CHECK(rc == -1 && !B.n && !B.rowptr && !B.col && !B.val,
+                  "bsr3 decreasing row offsets: status %d, scalar rows %d", rc, B.n);
+            mk_csr_free(&B);
+        }
+        { /* Padding keeps even a mistaken visit to block -1 within the supplied storage. */
+            int rows[] = {-1, 2}, cols[] = {0, 0, 0};
+            double blocks[27] = {0};
+            const int rc = mk_csr_from_bsr3_lower(&B, 1, rows, cols + 1, blocks + 9);
+            CHECK(rc == -1 && !B.n && !B.rowptr && !B.col && !B.val,
+                  "bsr3 negative initial offset: status %d, scalar rows %d", rc, B.n);
+            mk_csr_free(&B);
+        }
         { /* CG at tol 0 runs past attainable accuracy; it stops with a finite x at any scale of b */
             mk_csr L;
             lap2(&L, 12);
@@ -440,5 +487,21 @@ int main(void)
               "repeated positions: (1, 1e16, -1e16) at one position sums to %g, and %g when qsort reverses equal keys (0 in input order)", A.val[1], B.val[1]);
         mk_csr_free(&A), mk_csr_free(&B);
     }
+    { /* b must survive each pass, including when the arrays share just one entry. */
+        int rp[3] = {0, 1, 2}, ci[2] = {0, 1};
+        double av[2] = {1, 2};
+        mk_csr D = {2, rp, ci, av};
+        for (int bi = 0; bi < 2; bi++)
+            for (int off = -1; off <= 1; off++) {
+                double buf[4] = {1, 1, 1, 1}, *b = buf + 1, *x = b + off, rel;
+                int it;
+                int r = bi ? mk_bicgstab(&D, b, x, MK_PC_NONE, 1e-10, 100, &it, &rel)
+                           : mk_cg(&D, b, x, MK_PC_NONE, 1e-10, 100, &it, &rel);
+                CHECK(r == -1 && it == 0 && isnan(rel) && x[0] == 1 && x[1] == 1,
+                      "%s overlapping b/x, offset %d: status %d, steps %d, relres %.3g, x (%.12g, %.12g)",
+                      bi ? "BiCGSTAB" : "CG", off, r, it, rel, x[0], x[1]);
+            }
+    }
+    range_rows();
     return wrong;
 }

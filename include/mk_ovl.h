@@ -15,6 +15,7 @@
 #ifndef MK_OVL_H
 #define MK_OVL_H
 #include "mk_geom.h"
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -71,8 +72,27 @@ static inline double mk_ovl_len_(const double *t, int n)
     for (int p = 0; p + 1 < n; p += 2) s += t[p + 1] - t[p];
     return s;
 }
+static inline int mk_ovl_local_(const mk_bvh *B, const double *origin, mk_bvh *L, double **V, int **T)
+{
+    *V = malloc(sizeof(double) * 9 * (size_t)B->nt);
+    *T = malloc(sizeof(int) * 3 * (size_t)B->nt);
+    if (!*V || !*T) return -1;
+    for (int i = 0; i < B->nt; i++) for (int j = 0; j < 3; j++) {
+        const size_t v = 3 * (size_t)i + j;
+        if (v > INT_MAX) return -1;
+        (*T)[v] = (int)v;
+        for (int k = 0; k < 3; k++) {
+            const double x = B->V[3 * (size_t)B->T[v] + k] - origin[k];
+            if (!isfinite(x)) return -1;
+            (*V)[3 * v + k] = x;
+        }
+    }
+    return mk_bvh_build(L, *V, *T, B->nt);
+}
 /* columns along axis (0, 1, 2) through trees A and B (closed meshes: mk_bvh_build's), cells of side h; flags MK_OVL_ALL
-   or 0. 0, or -1 for h not positive and finite, a bad axis, an empty tree, more than 2^40 lines, or no memory; r is
+   or 0. At cross-axis lattice indices of magnitude 2^52 or more, a translated copy places the lattice from the common
+   box's local origin for either flag so fractional offsets remain resolved. 0, or -1 for h not positive and finite, a bad axis,
+   an empty tree, more than 2^40 lines, an unrepresentable translated mesh, or no memory; r is
    then zeroed. */
 static inline int mk_ovl_bvh(const mk_bvh *A, const mk_bvh *B, double h, int axis, int flags, mk_ovl_report *r)
 {
@@ -90,6 +110,25 @@ static inline int mk_ovl_bvh(const mk_bvh *A, const mk_bvh *B, double h, int axi
     if (!(lo[u] < hi[u]) || !(lo[w] < hi[w]) || !(lo[axis] < hi[axis])) return 0; /* no common box: nothing shared */
     const double i0 = floor(lo[u] / h) - 1, i1 = ceil(hi[u] / h) + 1, j0 = floor(lo[w] / h) - 1, j1 = ceil(hi[w] / h) + 1;
     if (!((i1 - i0 + 1) * (j1 - j0 + 1) <= 0x1p40)) return -1;
+#if defined(MK_MUTATE) && (MK_MUTATE == 1074 || MK_MUTATE == 222 || MK_MUTATE == 223)
+    if (0) { /* planted fault 1074: no translated copy (222 and 223 too: their counters past 2^53 only without it) */
+#else
+    if (fabs(i0) >= 0x1p52 || fabs(i1) >= 0x1p52 || fabs(j0) >= 0x1p52 || fabs(j1) >= 0x1p52) {
+#endif
+        double origin[3] = {0,0,0}, *va = NULL, *vb = NULL;
+        int *ta = NULL, *tb = NULL, result = -1;
+        mk_bvh aa = {0}, bb2 = {0};
+#if defined(MK_MUTATE) && MK_MUTATE == 1009 /* planted fault 1009: the origin by flag */
+        origin[u] = (flags & MK_OVL_ALL) ? fmax(ba->lo[u], bb->lo[u]) : ba->lo[u], origin[w] = fmax(ba->lo[w], bb->lo[w]);
+#else
+        origin[u] = fmax(ba->lo[u], bb->lo[u]), origin[w] = fmax(ba->lo[w], bb->lo[w]);
+#endif
+        if (!mk_ovl_local_(A, origin, &aa, &va, &ta) && !mk_ovl_local_(B, origin, &bb2, &vb, &tb))
+            result = mk_ovl_bvh(&aa, &bb2, h, axis, flags, r);
+        mk_bvh_free(&aa), mk_bvh_free(&bb2);
+        free(va), free(vb), free(ta), free(tb);
+        return result;
+    }
     /* the lines' origin: the point of the axis span nearest 0, so a crossing's t is as precise as its coordinate, and
        no span overflows */
 #if defined(MK_MUTATE) && MK_MUTATE == 224

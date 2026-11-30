@@ -13,7 +13,9 @@
    Memory goes with the surface, not the grid: each vertex keeps its dual cell's index, ascending, and the faces are
    found through two rolling layers of the dual grid, so a 512^3 grid holding one ball needs no 4-byte-per-cell table.
    Where a label's voxels in one dual cell (or the others) fall in two groups not joined by cube edges, its surface
-   touches itself there (a non-manifold vertex or edge); mk_snet_split counts such cells. Header only, C23. */
+   touches itself there (a non-manifold vertex or edge); mk_snet_split counts such cells. mk_snet_faces,
+   mk_snet_faces_iso and mk_snet_split refuse (-1) a missing grid: a NULL lab or phi where the call reads one.
+   Header only, C23. */
 #ifndef MK_SNET_H
 #define MK_SNET_H
 #include <limits.h>
@@ -156,7 +158,11 @@ static inline int mk_snet_build_(const uint8_t *lab, const float *phi, float iso
             int *t = Lm;
             Lm = L0, L0 = Lp, Lp = t;
         }
-        for (int it = 0; it < 2 * iters; it++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1089
+        for (int it = 0; it < (int)(2u * (unsigned)iters); it++) { /* planted fault 1089: 2 iters in 32 bits */
+#else
+        for (int64_t it = 0; it < 2 * (int64_t)iters; it++) {
+#endif
             const double f = (it & 1) ? -0.53 : 0.5;
             for (size_t v = 0; v < nv; v++) {
                 double q[3] = {0, 0, 0};
@@ -208,6 +214,9 @@ static inline int mk_snet_faces_(const mk_snet *s, const uint8_t *lab, const flo
     const int nx = s->nx, ny = s->ny, nz = s->nz, dx = nx + 1, dy = ny + 1;
     *T = NULL;
     if (!s->zs) return -1;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1166)
+    if (!lab && !phi) return -1;
+#endif
     const size_t lay = (size_t)dx * dy;
     size_t cap = 1 << 12, nt = 0;
     int *t = malloc(sizeof *t * 3 * cap), *LL = malloc(sizeof *LL * 2 * lay);
@@ -297,6 +306,9 @@ static inline int mk_snet_split8_(const int in[8])
 }
 static inline int mk_snet_split_(const mk_snet *s, const uint8_t *lab, const float *phi, float iso, int want)
 {
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1167)
+    if (!lab && !phi) return -1;
+#endif
     const int dx = s->nx + 1, dy = s->ny + 1;
     int bad = 0;
     for (int v = 0; v < s->nv; v++) {

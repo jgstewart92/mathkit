@@ -140,6 +140,81 @@ static int cgamg(const mk_csr *A, mk_amg *G, const double *b, double *x, int *it
     return mk_cg_pc(A, b, x, mk_amg_pc, G, 1e-10, 500, it, &rr);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    int rp[] = {0, 2, 5, 7}, col[] = {0, 1, 0, 1, 2, 1, 2}, dp[] = {0, 1, 2, 3}, dn[] = {0, 1, 2};
+    double val[] = {2, -1, -1, 2, -1, -1, 2};
+    mk_csr A = {3, rp, col, val}, S = {0}, U = {0};
+    const double huge[] = {DBL_MAX, DBL_MAX, DBL_MAX};
+    mk_amg_opts opts = mk_amg_defaults();
+    opts.coarse = 1, opts.max_levels = 2;
+    mk_amg out;
+    int rc = mk_amg_build(&out, &A, NULL, 0, NULL, 1, huge, &opts);
+    CHECK(rc == -1 && out.nl == 0, "unrepresentable coarse basis coefficient for a finite constant column of DBL_MAX: rc %d, %d levels (-1, empty)", rc, out.nl);
+    mk_amg_free(&out);
+    int ok = mk_amg_strength_(&A, 3, dp, dn, 0.25, &S) == 0;
+    for (int i = 0; i < 7; ++i) val[i] *= 0x1p-1060;
+    ok &= mk_amg_strength_(&A, 3, dp, dn, 0.25, &U) == 0;
+    ok &= S.rowptr && U.rowptr && S.rowptr[3] == U.rowptr[3];
+    if (ok) ok &= !memcmp(S.rowptr, U.rowptr, sizeof(int) * 4) && !memcmp(S.col, U.col, sizeof(int) * (size_t)S.rowptr[3]);
+    CHECK(ok, "the strength graph of a 3-point Laplacian and of it times 2^-1060: the same %d and %d links", S.rowptr ? S.rowptr[3] : -1, U.rowptr ? U.rowptr[3] : -1);
+    mk_csr_free(&S), mk_csr_free(&U);
+    const double scales[] = {0x1p600, 0x1p-600, 1};
+    ok = 1;
+    for (int i = 0; i < 3; ++i) {
+        const int tdp[] = {0, 1, 2}, agg[] = {0, 0};
+        const double B[] = {scales[i], scales[i]};
+        mk_csr T = {0};
+        int nc = 0, *cp = NULL;
+        double *Bc = NULL;
+        const int r = mk_amg_tent_(2, 2, tdp, agg, 1, B, 1, &T, &nc, &Bc, &cp);
+        const double v0 = r == 0 && nc == 1 ? T.val[0] * Bc[0] / scales[i] : NAN, v1 = r == 0 && nc == 1 ? T.val[1] * Bc[0] / scales[i] : NAN;
+        ok &= r == 0 && nc == 1 && fabs(v0 - 1) < 8 * DBL_EPSILON && fabs(v1 - 1) < 8 * DBL_EPSILON;
+        mk_csr_free(&T), free(Bc), free(cp);
+    }
+    CHECK(ok, "the tentative prolongator of a near-null column (s, s) at s 2^600, 2^-600 and 1: T Bc gives it back within 8 eps");
+    int arp[] = {0, 2, 5, 7}, acol[] = {0, 1, 0, 1, 2, 1, 2};
+    double aval[] = {2, -1, -1, 2, -1, -1, 2}, B3[] = {0x1p600, 0x1p600, 0x1p600};
+    mk_csr A3 = {3, arp, acol, aval};
+    mk_amg G;
+    mk_amg_opts o = mk_amg_defaults();
+    o.coarse = 1, o.max_levels = 2;
+    int r = mk_amg_build(&G, &A3, NULL, 0, NULL, 1, B3, &o);
+    CHECK(r == 0 && G.nl == 2 && G.L[0].nc == 1 && G.L[1].n == 1, "mk_amg_build with the near-null column 2^600 (1, 1, 1): %d, %d levels, %d coarse (0, 2, 1)", r, G.nl, G.L[0].nc);
+    mk_amg_free(&G);
+    for (int j = 0; j < 2; ++j) {
+        B3[1] = j ? INFINITY : NAN;
+        r = mk_amg_build(&G, &A3, NULL, 0, NULL, 1, B3, &o);
+        CHECK(r == -1 && G.nl == 0, "nonfinite near-null column: %s in B gives %d, %d levels (-1, empty)", j ? "infinity" : "NaN", r, G.nl);
+        mk_amg_free(&G);
+    }
+    int drp[] = {0, 1, 2}, dcol[] = {0, 1};
+    double dval[] = {1, -0.002};
+    mk_csr D = {2, drp, dcol, dval};
+    mk_amg H = {0};
+    r = mk_amg_dense_(&H, &D);
+    CHECK(r == 0 && H.ch && fabs(H.shift - 0.01) < 1e-17, "the coarse factor of diag(1, -0.002) takes the last shift, 1e-2: %d, shift %.17g", r, H.shift);
+    mk_amg_free(&H);
+    int lrp[] = {0, 2, 4}, lcol[] = {0, 1, 0, 1};
+    double lval[] = {-1, -1, -1, -1}, dinv[2], v[2], w[2];
+    mk_csr L = {2, lrp, lcol, lval};
+    mk_ch_dinv_blk_(&L, dinv, 0, 2);
+    const double lm = mk_cheb_lmax_(&L, dinv, 4, v, w);
+    CHECK(lm == 1, "the smoother's largest-value estimate with no positive diagonal: the fallback 1 (%.17g)", lm);
+    int nrp[] = {0, 2, 4}, ncol[] = {0, 1, 0, 1};
+    double nval[] = {2, NAN, -1, 2};
+    mk_csr N = {2, nrp, ncol, nval};
+    mk_amg_opts no = mk_amg_defaults();
+    no.coarse = 1;
+    r = mk_amg_build(&G, &N, NULL, 0, NULL, 1, NULL, &no);
+    CHECK(r == -1 && G.nl == 0, "mk_amg_build on a matrix holding a NaN: %d (-1), no levels", r);
+    mk_amg_free(&G);
+}
 int main(void)
 {
     /* ---- aggregates ---- */
@@ -190,6 +265,7 @@ int main(void)
     double *X;
     mk_csr K;
     const int nf = beam(&K, 32, 6, 6, 1.0, 0.5, 1, &X), n = 3 * nf;
+    if (nf < 1) { CHECK(0, "the beam's mesh built"); return wrong; } /* also tells gcc -O3 nf is positive */
     double *B = rigid(X, nf), *b = malloc(sizeof(double) * n), *x = malloc(sizeof(double) * n), *w = malloc(sizeof(double) * n);
     int *dp = malloc(sizeof(int) * (nf + 1)), *dn = malloc(sizeof(int) * n);
     for (int i = 0; i <= nf; i++) dp[i] = 3 * i;
@@ -537,5 +613,6 @@ int main(void)
               r);
         mk_amg_free(&G), mk_csr_free(&A);
     }
+    range_rows();
     return wrong;
 }

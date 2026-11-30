@@ -18,7 +18,15 @@ static inline mk_v3 mk_v3_cross(mk_v3 a, mk_v3 b)
     return (mk_v3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 static inline double mk_v3_len2(mk_v3 a) { return mk_v3_dot(a, a); }
-static inline double mk_v3_len(mk_v3 a) { return sqrt(mk_v3_dot(a, a)); }
+static inline double mk_v3_len(mk_v3 a)
+{
+    const double s = mk_v3_dot(a, a);
+#if defined(MK_MUTATE) && MK_MUTATE == 1097
+    return sqrt(s); /* planted fault 1097: the squares past the range */
+#else
+    return s >= 0x1p-1022 && isfinite(s) ? sqrt(s) : hypot(hypot(a.x, a.y), a.z);
+#endif
+}
 static inline double mk_v3_dist(mk_v3 a, mk_v3 b) { return mk_v3_len(mk_v3_sub(a, b)); }
 /* unit vector; a zero vector comes back unchanged */
 static inline mk_v3 mk_v3_norm(mk_v3 a)
@@ -88,13 +96,21 @@ static inline mk_quat mk_q_from_rotvec(mk_v3 r)
 /* v' = v + 2w (u x v) + 2 u x (u x v), u the vector part: no matrix */
 static inline mk_v3 mk_q_rotate(mk_quat q, mk_v3 v)
 {
+    const double m = fmax(fabs(v.x), fmax(fabs(v.y), fabs(v.z)));
+#if defined(MK_MUTATE) && MK_MUTATE == 1098
+    const int e = m < 0; /* planted fault 1098: never scaled */
+#else
+    const int e = m > 0x1p1019 && isfinite(m) ? ilogb(m) : 0;
+#endif
+    if (e) v = (mk_v3){ldexp(v.x, -e), ldexp(v.y, -e), ldexp(v.z, -e)};
     mk_v3 u = {q.x, q.y, q.z};
     mk_v3 t = mk_v3_scale(mk_v3_cross(u, v), 2);
 #if defined(MK_MUTATE) && MK_MUTATE == 1
-    return mk_v3_add(mk_v3_sub(v, mk_v3_scale(t, q.w)), mk_v3_cross(u, t)); /* planted fault: the w term's sign */
+    mk_v3 r = mk_v3_add(mk_v3_sub(v, mk_v3_scale(t, q.w)), mk_v3_cross(u, t)); /* planted fault: the w term's sign */
 #else
-    return mk_v3_add(mk_v3_add(v, mk_v3_scale(t, q.w)), mk_v3_cross(u, t));
+    mk_v3 r = mk_v3_add(mk_v3_add(v, mk_v3_scale(t, q.w)), mk_v3_cross(u, t));
 #endif
+    return e ? (mk_v3){ldexp(r.x, e), ldexp(r.y, e), ldexp(r.z, e)} : r;
 }
 static inline mk_v3 mk_q_unrotate(mk_quat q, mk_v3 v) { return mk_q_rotate(mk_q_conj(q), v); }
 /* rotation matrix, row-major: R[i][j] */
@@ -105,7 +121,7 @@ static inline void mk_q_to_mat(mk_quat q, double R[3][3])
     R[1][0] = 2 * (x * y + w * z), R[1][1] = 1 - 2 * (x * x + z * z), R[1][2] = 2 * (y * z - w * x);
     R[2][0] = 2 * (x * z - w * y), R[2][1] = 2 * (y * z + w * x), R[2][2] = 1 - 2 * (x * x + y * y);
 }
-/* a rotation matrix to a unit quaternion (Shepperd: the largest of trace and diagonal picks the branch) */
+/* a rotation matrix to a unit quaternion: positive trace first, otherwise the largest diagonal picks the branch */
 static inline mk_quat mk_q_from_mat(const double R[3][3])
 {
     double q[4], tr = R[0][0] + R[1][1] + R[2][2];

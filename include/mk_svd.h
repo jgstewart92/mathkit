@@ -2,8 +2,9 @@
    Householder reduction to upper bidiagonal form, then Golub and Kahan's implicit-shift QR with Wilkinson's shift,
    zero diagonal entries chased out by rotations. Thin: k = min(m, n) values, descending, all >= 0; u is m x k
    (u[i * k + j], column j the j-th left vector), vt is k x n (row j the j-th right vector). Normwise backward stable:
-   |A - U S V^T|, |U^T U - I| and |V^T V - I| are a small multiple of max(m, n) * 2^-52 * max|a|; small values are as
-   accurate as that, not relatively. Serial: the same input gives the same bits. Header only, C23. */
+   |A - U S V^T| is a small multiple of max(m, n) * 2^-52 * max|a|; |U^T U - I| and |V^T V - I| are a small multiple of
+   max(m, n) * 2^-52. Small values are as accurate as the reconstruction bound, not relatively. Serial: the same input
+   gives the same bits. Header only, C23. */
 #ifndef MK_SVD_H
 #define MK_SVD_H
 #include <math.h>
@@ -243,7 +244,7 @@ static inline int mk_svd_core_(double *w, int mm, int nn, double *ut, double *vt
 
 /* a (m x n, destroyed) = U diag(s) V^T with k = min(m, n): s[k] descending, u (m x k) and vt (k x n) each may be NULL.
    Returns the QR steps used (about 2k on random matrices), or -1 for a side outside 0..46340, a NaN or infinite
-   entry, no memory, or a value not settled in 30 k steps. */
+   entry, an unrepresentable singular value, no memory, or a value not settled in 30 k steps. */
 static inline int mk_svd(double *a, int m, int n, double *u, double *s, double *vt)
 {
     if (m < 0 || n < 0 || m > 46340 || n > 46340) return -1;
@@ -269,7 +270,11 @@ static inline int mk_svd(double *a, int m, int n, double *u, double *s, double *
             free(ut);
         }
         free(f);
-        for (int i = 0; i < k; i++) s[i] = ldexp(s[i], sc);
+#if defined(MK_MUTATE) && MK_MUTATE == 1096
+        for (int i = 0; i < k; i++) s[i] = ldexp(s[i], sc); /* planted fault 1096: a value past the range returned */
+#else
+        for (int i = 0; i < k; i++) { s[i] = ldexp(s[i], sc); if (!isfinite(s[i])) r = -1; }
+#endif
         return r;
     }
     /* m < n: A^T = U' S V'^T, so U = V' and V^T = U'^T: the core's U^T is vt as it stands, its V^T is u's transpose */
@@ -288,7 +293,11 @@ static inline int mk_svd(double *a, int m, int n, double *u, double *s, double *
 #endif
     }
     free(f), free(w), free(vk);
-    for (int i = 0; i < k; i++) s[i] = ldexp(s[i], sc);
+#if defined(MK_MUTATE) && MK_MUTATE == 1096
+    for (int i = 0; i < k; i++) s[i] = ldexp(s[i], sc); /* planted fault 1096: a value past the range returned */
+#else
+    for (int i = 0; i < k; i++) { s[i] = ldexp(s[i], sc); if (!isfinite(s[i])) r = -1; }
+#endif
     return r;
 }
 #endif

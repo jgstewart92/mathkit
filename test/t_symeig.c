@@ -33,6 +33,17 @@ static int ascending(const double *w, int n)
     return 1;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    double mat[9], values[3], vectors[9];
+    for (int i = 0; i < 9; i++) mat[i] = 0x1p1023;
+    CHECK(mk_sym_eig(mat, 3, vectors, values) == -1, "mk_sym_eig of the 3 x 3 matrix of 2^1023s (its value 3 2^1023 past the range): -1");
+}
 int main(void)
 {
     double w[2];
@@ -181,5 +192,6 @@ int main(void)
         double b[4] = {NAN, 0, 0, 1};
         CHECK(mk_sym_eig(b, 2, V, wv) == -1, "a NaN on the diagonal: refused (-1)");
     }
+    range_rows();
     return wrong;
 }

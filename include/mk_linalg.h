@@ -98,13 +98,27 @@ static inline int mk_chol_solve(const double *l, int n, double *b)
 /* Least squares min |a x - b|, a m x n (m >= n, n <= MK_LSTSQ_MAX), Householder QR with column scaling and pivoting. a
    and b are destroyed. A column whose pivot falls below 1e-10 of its scaled norm is dropped and its unknown set to 0,
    so a rank-deficient system still solves. Returns the residual norm, or -1 for a size out of range or a NaN or
-   infinite entry in a. */
+   infinite entry in a or b, or a non-finite answer. */
 #define MK_LSTSQ_MAX 64
 static inline double mk_lstsq(double *a, int m, int n, double *b, double *x)
 {
     if (n < 1 || n > MK_LSTSQ_MAX || m < n || m > INT_MAX / n) return -1; /* i * n + j must fit an int */
     for (long i = 0; i < (long)m * n; i++)
         if (!isfinite(a[i])) return -1;
+    double bm = 0;
+    for (int i = 0; i < m; i++) {
+        if (!isfinite(b[i])) return -1;
+        bm = fmax(bm, fabs(b[i]));
+    }
+    int be = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1069
+    if (0) { /* planted fault 1069: b never scaled */
+#else
+    if (bm > 0x1p500 || (bm > 0 && bm < 0x1p-500)) {
+#endif
+        be = ilogb(bm);
+        for (int i = 0; i < m; i++) b[i] = scalbn(b[i], -be);
+    }
     double colmax[MK_LSTSQ_MAX], colnorm[MK_LSTSQ_MAX], diag[MK_LSTSQ_MAX];
     int perm[MK_LSTSQ_MAX], rk = 0;
     /* the column's norm scaled by its largest entry, so neither overflows nor underflows */
@@ -158,10 +172,28 @@ static inline double mk_lstsq(double *a, int m, int n, double *b, double *x)
     double r = 0;
     for (int i = rk; i < m; i++) r += b[i] * b[i];
     (void)colmax, (void)colnorm;
+    for (int j = 0; j < n; j++) { /* both scalings undone with x's exponent apart, so a small b over a tiny column fits */
+        int ex;
+        double q = frexp(x[j], &ex);
 #if !(defined(MK_MUTATE) && MK_MUTATE == 23) /* planted fault 23: the column scaling not undone */
-    for (int j = 0; j < n; j++) x[j] = x[j] / colnorm[j] / colmax[j];
+        int ec;
+        const double cm = frexp(colmax[j], &ec);
+        q = q / colnorm[j] / cm;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1006) /* planted fault 1006: the column maximum's exponent not given back */
+        ex -= ec;
+#else
+        q = scalbn(q, -ec);
 #endif
-    return sqrt(r);
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 1004
+        x[j] = scalbn(scalbn(q, ex), be); /* planted fault 1004: x's exponent put back before b's scale */
+#else
+        x[j] = scalbn(q, ex + be);
+#endif
+        if (!isfinite(x[j])) return -1;
+    }
+    r = scalbn(sqrt(r), be);
+    return isfinite(r) ? r : -1;
 }
 
 /* Symmetric a (n x n, destroyed): a = V diag(values) V^T, values ascending, vectors[i * n + k] the k-th column.

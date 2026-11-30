@@ -1,8 +1,9 @@
 /* mathkit: the dense symmetric eigenproblem for sizes past about 30, where mk_sym_jacobi's sweeps cost most. Householder
    reduction to tridiagonal form, then implicit QL with Wilkinson's shift. Row-major double a[i * n + j]; only the upper
    triangle (j >= i) is read. Values ascending; vectors, when asked for, in columns as mk_sym_jacobi gives them, each of
-   unit length, their signs arbitrary. Normwise backward stable: |A v - lambda v| and |V^T V - I| are a small multiple of
-   n * 2^-52 * max|a|; small values are as accurate as that, not relatively. Serial and branch-for-branch the same on
+   unit length, their signs arbitrary. Normwise backward stable: |A v - lambda v| is a small multiple of
+   n * 2^-52 * max|a|; |V^T V - I| is a small multiple of n * 2^-52. Small values are as accurate as the residual bound,
+   not relatively. Serial and branch-for-branch the same on
    every run: the same input gives the same bits. Header only, C23. */
 #ifndef MK_SYMEIG_H
 #define MK_SYMEIG_H
@@ -11,7 +12,7 @@
 
 /* Symmetric a (n x n, upper triangle read, all of it destroyed): a = V diag(values) V^T. vectors (n * n) may be NULL for
    values alone (about a third of the work). Returns the QL steps used (about 1.3 n on random matrices), or -1 for n
-   outside 0..46340, a NaN or infinite entry, or a value not settled in 30 steps (then values and vectors are not
+   outside 0..46340, a NaN or infinite entry, an unrepresentable value, or a value not settled in 30 steps (then values and vectors are not
    meaningful). */
 static inline double mk_sym_eig_hyp_(double y, double z) /* hypot, its slow care only where a square could leave the range */
 {
@@ -181,7 +182,12 @@ static inline int mk_sym_eig(double *a, int n, double *vectors, double *values)
             d[l] -= p, e[l] = g, e[m] = 0;
         }
     }
-    for (int i = 0; i < n; i++) d[i] = ldexp(d[i], sc);
+    for (int i = 0; i < n; i++) {
+        d[i] = ldexp(d[i], sc);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1096) /* planted fault 1096: a value past the range returned */
+        if (!isfinite(d[i])) return -1;
+#endif
+    }
 #if !(defined(MK_MUTATE) && MK_MUTATE == 644) /* planted fault 644: values left in QL's order */
     for (int i = 0; i + 1 < n; i++) { /* selection sort: n row swaps at most */
         int b = i;

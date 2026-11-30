@@ -14,7 +14,8 @@
    mk_red_max, mk_red_min           a NaN anywhere gives NaN (its bits the machine's); else the largest or smallest, -0
                                     below +0 (mk_minmax.h); n <= 0 gives -INFINITY and INFINITY
    mk_red_maxabs                    the largest |x|; 0 for n <= 0
-   mk_red_welford                   count, mean, m2, min and max (min and max skip NaN), as an mk_welford (shift 0)
+   mk_red_welford                   count, mean, m2, min and max (min and max skip NaN, -0 below +0), as an mk_welford
+                                    (shift 0)
 
    An infinite addend gives that infinity, opposite infinities or a NaN give NaN, n <= 0 gives 0. A NULL array with n > 0
    gives NaN (mk_red_welford: -1). Needs -ffp-contract=off. Threads (with -fopenmp): the groups, each serial, merged in the
@@ -142,6 +143,12 @@ static inline mk_red_wf_ mk_red_wmerge_(mk_red_wf_ a, mk_red_wf_ b)
     r.n = a.n + b.n;
     const double d = b.mean - a.mean;
     r.mean = a.mean + d * (b.n / r.n), r.m2 = a.m2 + b.m2 + d * d * (a.n * b.n / r.n), r.mn = mk_fmin(a.mn, b.mn), r.mx = mk_fmax(a.mx, b.mx);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1079) /* planted fault 1079: a difference of means past the range kept */
+    if (!isfinite(d) && isfinite(a.mean) && isfinite(b.mean))
+#else
+    if (0)
+#endif
+        r.mean = a.mean * (a.n / r.n) + b.mean * (b.n / r.n);
     return r;
 }
 static inline mk_red_wf_ mk_red_wtree_(mk_red_wf_ *h)
@@ -167,9 +174,18 @@ static inline int mk_red_welford(const double *x, long n, mk_welford *out)
                 for (int t = 0; t < MK_RED_T && t < n - r; t++) {
                     mk_red_wf_ *a = &h[t];
                     const double xv = x[r + t], d = xv - a->mean;
-                    a->n += 1, a->mean += d / a->n, a->m2 += d * (xv - a->mean);
-                    if (xv < a->mn) a->mn = xv;
+                    a->n += 1;
+                    if (!isfinite(d) && isfinite(xv) && isfinite(a->mean))
+                        a->mean = a->mean * ((a->n - 1) / a->n) + xv / a->n;
+                    else a->mean += d / a->n;
+                    a->m2 += d * (xv - a->mean);
+#if defined(MK_MUTATE) && MK_MUTATE == 1003
+                    if (xv < a->mn) a->mn = xv; /* planted fault 1003: a zero of the other sign not taken */
                     if (xv > a->mx) a->mx = xv;
+#else
+                    if (xv < a->mn || (xv == a->mn && signbit(xv) && !signbit(a->mn))) a->mn = xv;
+                    if (xv > a->mx || (xv == a->mx && !signbit(xv) && signbit(a->mx))) a->mx = xv;
+#endif
                 }
             part[b] = mk_red_wtree_(h);
         }

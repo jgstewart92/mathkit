@@ -97,6 +97,20 @@ static uint64_t fnv(const void *b, size_t nb, uint64_t h)
     return h;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    double complex a[4] = {-0x1p1022, 0x1p1023, 0x1p1023, 0}, work[4]; /* n 3 of 4: gcc's bounds analysis reads the n 4 path */
+    mk_fftv fv;
+    int ok = mk_fftv_plan(&fv, 3) == 0;
+    if (ok) ok = mk_fftv_c(&fv, a, work, 0) == 0, mk_fftv_free(&fv);
+    for (int i = 0; i < 3; i++) ok &= creal(a[i]) == (i ? -0x1.8p1023 : 0x1.8p1023) && cimag(a[i]) == 0;
+    CHECK(ok, "mk_fftv, n 3, of (-2^1022, 2^1023, 2^1023): (1.5, -1.5, -1.5) 2^1023 exactly, its sums past the range taken scaled: %a %a %a", creal(a[0]), creal(a[1]), creal(a[2]));
+}
 int main(void)
 {
     /* refusals */
@@ -222,5 +236,6 @@ int main(void)
         CHECK(okp && rt < 1e-14, "mk_fftv forward then inverse / n gives x back at 25 lengths to 248832 (worst %.2g)", rt);
         CHECK(okp && dm < 1e-14, "mk_fftv equals mk_fftm to %.2g of max|X| at 25 lengths (another order of the same sums; both within the bound)", dm);
     }
+    range_rows();
     return wrong;
 }

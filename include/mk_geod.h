@@ -51,6 +51,7 @@
 #ifndef MK_GEOD_H
 #define MK_GEOD_H
 #include "mk_sparse.h"
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -67,7 +68,12 @@ static inline double mk_edge_len_(const double *V, int a, int b)
 #if defined(MK_MUTATE) && MK_MUTATE == 771
     return sqrt(dx * dx + dy * dy) + 0 * dz; /* planted fault: z left out */
 #else
-    return sqrt(dx * dx + dy * dy + dz * dz);
+    const double s = dx * dx + dy * dy + dz * dz;
+#if defined(MK_MUTATE) && MK_MUTATE == 1058
+    return sqrt(s); /* planted fault 1058: the squares past the range */
+#else
+    return s >= DBL_MIN && isfinite(s) ? sqrt(s) : hypot(hypot(dx, dy), dz);
+#endif
 #endif
 }
 /* the edge graph of nc cells of k (2 to 4) vertices C over the nv vertices V; 0 or -1 */
@@ -208,6 +214,7 @@ static inline int mk_dijkstra(const mk_csr *G, int ns, const int *src, const dou
     if (n > 0 && (!dist || !G->rowptr || G->rowptr[0] != 0)) return -1;
     for (int v = 0; v < n; v++)
         if (G->rowptr[v + 1] < G->rowptr[v]) return -1;
+    if (n > 0 && G->rowptr[n] > 0 && (!G->col || !G->val)) return -1;
     for (long e = 0; e < (n ? G->rowptr[n] : 0); e++)
 #if defined(MK_MUTATE) && MK_MUTATE == 775
         if (G->col[e] < 0 || G->col[e] >= n || isnan(G->val[e])) return -1; /* planted fault: negative lengths taken */
@@ -354,6 +361,21 @@ static inline double mk_fm_tri_(const double *x, const double *A, const double *
 {
     double a[3], b[3], e[3];
     for (int k = 0; k < 3; k++) a[k] = A[k] - x[k], b[k] = B[k] - x[k], e[k] = B[k] - A[k];
+    double m = 0;
+    for (int k = 0; k < 3; k++) m = fmax(m, fmax(fabs(a[k]), fmax(fabs(b[k]), fabs(e[k]))));
+    if (!(m > 0) || !isfinite(m)) return INFINITY;
+#if defined(MK_MUTATE) && MK_MUTATE == 1059
+    if (0) { /* planted fault 1059: never scaled */
+#else
+    if (m > 0x1p200 || m < 0x1p-200 || fabs(ta) > 0x1p200 || fabs(tb) > 0x1p200) {
+#endif
+        const int ex = ilogb(m);
+        const double zero[3] = {0,0,0}, dt = scalbn(tb - ta, -ex);
+        if (!isfinite(dt)) return INFINITY;
+        for (int k = 0; k < 3; k++) a[k] = scalbn(a[k], -ex), b[k] = scalbn(b[k], -ex), e[k] = scalbn(e[k], -ex);
+        if (!(dt * dt < e[0] * e[0] + e[1] * e[1] + e[2] * e[2])) return INFINITY;
+        return ta + scalbn(mk_fm_tri_(zero, a, b, 0, dt), ex);
+    }
     const double c0 = a[1] * b[2] - a[2] * b[1], c1 = a[2] * b[0] - a[0] * b[2], c2 = a[0] * b[1] - a[1] * b[0];
     const double ar2 = sqrt(c0 * c0 + c1 * c1 + c2 * c2), ee = e[0] * e[0] + e[1] * e[1] + e[2] * e[2], del = tb - ta;
     if (!(ar2 > 0) || !(del * del < ee)) return INFINITY;

@@ -5,6 +5,49 @@
 #include "t.h"
 #include "tmesh.h"
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string.h>
+static void range_rows(void)
+{
+    const int T[36] = {0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7};
+    double V[24];
+    const int xy[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+    for (int i = 0; i < 8; i++) for (int k = 0; k < 3; k++) V[3 * i + k] = (k < 2 ? 0x1p53 : 0) + 10 * xy[i][k];
+    mk_ovl_report r;
+    const int rc = mk_overlap_volume(V, 8, T, 12, V, 8, T, 12, 1, 2, MK_OVL_ALL, &r);
+    CHECK(rc == 0 && r.both == 1000 && r.vol_a == 1000 && r.vol_b == 1000, "a box 10 wide at x = y = 2^53 with itself, h 1: %d, shared %.17g (1000), each %.17g", rc, r.both, r.vol_a);
+    {
+        double A[24], B[24];
+        for (int i = 0; i < 8; i++) for (int k = 0; k < 3; k++) {
+            A[3 * i + k] = (k < 2 ? 0x1p55 : 0) + 16 * xy[i][k];
+            B[3 * i + k] = A[3 * i + k] + (k == 0 ? 8 : 0);
+        }
+        mk_ovl_report common, all;
+        const int cr = mk_overlap_volume(A, 8, T, 12, B, 8, T, 12, 3, 2, 0, &common);
+        const int ar = mk_overlap_volume(A, 8, T, 12, B, 8, T, 12, 3, 2, MK_OVL_ALL, &all);
+        CHECK(cr == 0 && ar == 0 && common.both == all.both && common.both == 2160,
+              "two 16-wide boxes offset 8 at x = y = 2^55, h 3: common %.17g and ALL %.17g share one lattice (2160)", common.both, all.both);
+    }
+    int failures = 0;
+    const int tris[6] = {0, 1, 2, 1, 0, 3};
+    for (int k = 0; k < 1000; k++) {
+        double v[12] = {0, 0, 1, 2, 2, 2, 2, -1, 0, -1, 2, 0};
+        const double u = 4 * t_rand(), w = 4 * t_rand();
+        v[8] = u, v[11] = w;
+        mk_bvh B;
+        if (mk_bvh_build(&B, v, tris, 2)) { failures++; continue; }
+        const double o[3] = {1, 1, 0};
+        double hits[4];
+        const int n = mk_ovl_hits_(&B, o, 2, 4, hits, 4);
+        if (n != 1 || hits[0] != 1.5) failures++;
+        mk_bvh_free(&B);
+    }
+    CHECK(failures == 0, "a line through the shared edge of two triangles, 1000 random bends: one crossing, at 1.5, every time (%d otherwise)", failures);
+}
 int main(void)
 {
     const double R = 1, d = 1.2, h = 0.02, c0[3] = {0, 0, 0}, c1[3] = {d, 0, 0}, c2[3] = {5, 0, 0}, c3[3] = {0.1, 0.05, 0};
@@ -69,5 +112,6 @@ int main(void)
         CHECK(n == k, "refusals: %d of %d (h 0, NaN, inf, axis 3, a NaN vertex, an index out of range, no vertices, no faces, 2^40 lines)", n, k);
     }
     tm_free(&A), tm_free(&B), tm_free(&D), tm_free(&S);
+    range_rows();
     return wrong;
 }

@@ -52,6 +52,29 @@ static void stencil(const double *phi, double *out, const int n[3], const double
             }
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    int n[2] = {4, 4};
+    double rho[16], phi[16], l[2] = {1e300, 1e-300};
+    for (int i = 0; i < 16; i++) rho[i] = i % 4 == 0 ? 1 : i % 4 == 2 ? -1 : 0, phi[i] = 7;
+    int r = mk_poisson_periodic(rho, phi, 2, n, l, MK_POIS_SPECTRAL);
+    CHECK(r == -1 && phi[0] == 7, "periodic Poisson on lengths 1e300 and 1e-300 (no common scale): %d (-1), phi untouched (%g)", r, phi[0]);
+    l[0] = 0x1p520, l[1] = 0x1p100;
+    for (int i = 0; i < 16; i++) rho[i] *= 1e-20;
+    r = mk_poisson_periodic(rho, phi, 2, n, l, MK_POIS_SPECTRAL);
+    double expect = -(double)(1e-20L * 0x1p1040L / (4 * T_PI * T_PI));
+    CHECK(r == 0 && isfinite(phi[0]) && fabs(phi[0] / expect - 1) < 1e-13, "periodic Poisson on lengths 2^520 and 2^100, a mode along the first: %d, phi %.17g (%.17g)", r, phi[0], expect);
+    int n2 = 2;
+    double r2[2] = {DBL_TRUE_MIN, -DBL_TRUE_MIN}, p2[2], l2 = 0x1p500;
+    r = mk_poisson_periodic(r2, p2, 1, &n2, &l2, MK_POIS_SPECTRAL);
+    expect = -0x1p-74 / (4 * T_PI * T_PI);
+    CHECK(r == 0 && isfinite(p2[0]) && fabs(p2[0] / expect - 1) < 1e-13, "periodic Poisson, source +-2^-1074 on a length 2^500: %d, phi %.17g (%.17g)", r, p2[0], expect);
+}
 int main(void)
 {
     /* periodic, spectral: a field of modes inside the band (the Nyquist cosine along axis 0 among them) solved to rounding */
@@ -325,5 +348,6 @@ int main(void)
             }
         CHECK(ok == 8, "lengths 1e155, 1e160, 1e-155 and 1e-160, stencil and spectral: %d of 8 within 1e-12 of -rho / lam (worst %.3g)", ok, worst);
     }
+    range_rows();
     return wrong;
 }

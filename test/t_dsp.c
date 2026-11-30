@@ -95,8 +95,36 @@ static long double fir_mag(const double *h, int ntap, long double w)
     return cabsl(s);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    mk_biquad low = sentinel(), high = sentinel();
+    int rl = mk_bq_lowpass(&low, 48000, 1e-6, 0.7071);
+    int rh = mk_bq_highpass(&high, 48000, nextafter(24000.0, 0.0), 0.7071);
+    CHECK(rl == -1 && untouched(&low), "lowpass with a rounded-zero numerator: status %d (-1), section unchanged %d (1)", rl, untouched(&low));
+    CHECK(rh == -1 && untouched(&high), "highpass with a rounded-zero numerator: status %d (-1), section unchanged %d (1)", rh, untouched(&high));
+    double ring[4];
+    mk_delay d;
+    mk_delay_init(&d, ring, 4);
+    mk_delay_write(&d, INFINITY);
+    mk_delay_write(&d, 1);
+    mk_delay_write(&d, 2);
+    mk_delay_write(&d, 3);
+    const double r2 = mk_delay_read(&d, 2);
+    CHECK(r2 == 2, "mk_delay_read at a whole delay of 2 reads that sample (2), the infinite one beside it of weight 0 left out: %.17g", r2);
+    const double one = mk_onepole_a(0x1p1023, 0x1p1022);
+    CHECK(fabs(one - (1 - exp(-T_PI))) <= 2 * DBL_EPSILON, "mk_onepole_a(2^1023, 2^1022), fc / fs = 2: %.17g (1 - e^-pi %.17g)", one, 1 - exp(-T_PI));
+    const double rms = mk_twopole_rms(DBL_TRUE_MIN);
+    CHECK(rms == 0x1p-538, "mk_twopole_rms at a = 2^-1074: %a (2^-538: sqrt(a) / 2, a's square root taken apart)", rms);
+}
 int main(void)
 {
+    CHECK(system("sh test/docs.sh dsp-readme") == 0, "the filter usage notes give the tested near-Nyquist band and tolerance");
+    CHECK(system("sh test/docs.sh dsp-header") == 0, "the filter header gives the tested near-Nyquist band and tolerance");
     /* ---- the designs against the cookbook in long double ---- */
     static const double rates[] = { 8000, 44100, 48000, 96000, 192000 }, frac[] = { 1e-3, 0.01, 0.1, 0.25, 0.4, 0.49 }, Qs[] = { 0.1, 0.7071, 1, 5, 30 }, dbs[] = { -24, -6, 0, 3, 18 }, Ss[] = { 0.3, 0.7071, 1 };
     for (int kind = 0; kind < 5; kind++) {
@@ -517,5 +545,6 @@ int main(void)
         int ok = mk_bq_lowpass(&q, 48000, 23999.999, 1) == 0 && mk_bq_poles_lp(&q, 48000, 23999, 2) == 0;
         CHECK(all && ok, "the designs refuse (%d calls) fs 0, -48000, NaN, inf; f 0, -10, fs/2, past it, NaN, inf; Q or S 0, -1, NaN, inf; db NaN, inf, 1e5; a shelf too steep for its gain; orders -1, 0, 3; mk_bq_set's a0 0, a NaN, a quotient past the doubles; each with the section untouched; f just under fs/2 taken", cnt);
     }
+    range_rows();
     return wrong;
 }

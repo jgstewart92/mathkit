@@ -16,7 +16,7 @@ static inline int mk_band_chol(double *B, int n, int bw, int nstop)
 {
     if (n < 0 || bw < 0 || nstop < 0 || nstop > n) return -1;
     for (int c = 0; c < nstop; c++) {
-        double *col = B + (size_t)c * (bw + 1);
+        double *col = B + (size_t)c * ((size_t)bw + 1);
 #if defined(MK_MUTATE) && MK_MUTATE == 664
         if (!(col[0] > 0)) return -1; /* planted fault 664: an infinite pivot taken */
 #else
@@ -33,7 +33,7 @@ static inline int mk_band_chol(double *B, int n, int bw, int nstop)
         for (int k = 1; k <= mm; k++) {
             double lk = col[k];
             if (lk == 0) continue;
-            double *ck = B + (size_t)(c + k) * (bw + 1) - k; /* ck[i] is A[c + i][c + k] for i = k..mm */
+            double *ck = B + (size_t)(c + k) * ((size_t)bw + 1) - k; /* ck[i] is A[c + i][c + k] for i = k..mm */
 #if defined(MK_MUTATE) && MK_MUTATE == 661
             for (int i = k; i < mm; i++) ck[i] -= col[i] * lk; /* planted fault 661: the band's last row left out */
 #else
@@ -48,7 +48,7 @@ static inline int mk_band_chol(double *B, int n, int bw, int nstop)
 static inline void mk_band_fwd(const double *B, int n, int bw, int nstop, double *v)
 {
     for (int c = 0; c < nstop; c++) {
-        const double *col = B + (size_t)c * (bw + 1);
+        const double *col = B + (size_t)c * ((size_t)bw + 1);
 #if defined(MK_MUTATE) && MK_MUTATE == 662
         double z = v[c]; /* planted fault 662: the forward solve's division left out */
 #else
@@ -63,7 +63,7 @@ static inline void mk_band_fwd(const double *B, int n, int bw, int nstop, double
 static inline void mk_band_back(const double *B, int n, int bw, int nstop, double *v)
 {
     for (int c = nstop - 1; c >= 0; c--) {
-        const double *col = B + (size_t)c * (bw + 1);
+        const double *col = B + (size_t)c * ((size_t)bw + 1);
         int mm = n - 1 - c < bw ? n - 1 - c : bw;
         double s = v[c];
 #if defined(MK_MUTATE) && MK_MUTATE == 663

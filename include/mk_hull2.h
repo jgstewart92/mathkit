@@ -22,13 +22,14 @@
    Points are flat arrays, point i at P[2 i] (x), P[2 i + 1] (y); a hull is an array of point indices. Units are the
    caller's. mk_hull2 takes O(n log n) time and 24 n + 4 (2 n + 1) bytes of scratch, freed before it returns. Serial;
    nothing is kept between calls. mk_hull2 returns the corner count, or -1 for a bad argument, a coordinate that is
-   not finite or past 2^500 in magnitude (where mk_orient2 could overflow), or no memory; the two others NaN for a
-   bad argument. */
+   not finite or past 2^500 in magnitude (where mk_orient2 could overflow), more than INT_MAX / 2 points, or no memory;
+   the two others NaN for a bad argument (for mk_hull2_dist, q past 2^500 too). */
 #ifndef MK_HULL2_H
 #define MK_HULL2_H
 #include <math.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <limits.h>
 
 /* the exact sign of t[0] + ... + t[n - 1], n at most 12: each term grown into a nonoverlapping expansion by two-sums,
    zero parts dropped; the largest part's sign is the sum's */
@@ -97,7 +98,7 @@ static inline int mk_hull2_cmp_(const void *u, const void *v)
    be NULL) the lower chain's corner count. Returns the corner count, or -1 */
 static inline int mk_hull2(const double *P, int n, int *h, int *nlow)
 {
-    if (n < 0 || (n > 0 && (!P || !h))) return -1;
+    if (n < 0 || n > INT_MAX / 2 || (n > 0 && (!P || !h))) return -1;
     for (int i = 0; i < 2 * n; i++)
 #if defined(MK_MUTATE) && MK_MUTATE == 769
         if (!isfinite(P[i])) return -1; /* planted fault: coordinates past 2^500 taken */
@@ -168,10 +169,10 @@ static inline double mk_hull2_seg_(const double *a, const double *b, const doubl
     return s <= 0.5 ? hypot(q[0] - a[0] - s * ex, q[1] - a[1] - s * ey) : hypot(q[0] - b[0] + (1 - s) * ex, q[1] - b[1] + (1 - s) * ey);
 }
 /* q's signed distance from the boundary of the hull h (nh corners of P, as mk_hull2 gives them): negative inside, 0 on
-   the boundary, positive outside; NaN for nh < 1 or a q that is not finite */
+   the boundary, positive outside; NaN for nh < 1 or a coordinate of q not finite or past 2^500 */
 static inline double mk_hull2_dist(const double *P, const int *h, int nh, const double *q)
 {
-    if (nh < 1 || !P || !h || !q || !isfinite(q[0]) || !isfinite(q[1])) return NAN;
+    if (nh < 1 || !P || !h || !q || !(fabs(q[0]) <= 0x1p500) || !(fabs(q[1]) <= 0x1p500)) return NAN;
     const double *p0 = P + 2 * (size_t)h[0];
     if (nh == 1) return hypot(q[0] - p0[0], q[1] - p0[1]);
     double d = INFINITY;

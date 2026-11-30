@@ -2,6 +2,7 @@
    exact turn, normalization across the exponent range, NaN propagation, mk_lerp at its ends, and the version string. */
 #include "../include/mk_vec.h"
 #include "../include/mk_version.h"
+#include <stdlib.h>
 #include <string.h>
 #include "t.h"
 
@@ -14,6 +15,12 @@ static mk_v3 rv(void)
 
 int main(void)
 {
+    const char *versions[] = {"1.20.3", "1.20.6", "1.20.7", "1.20.8", "1.20.9"};
+    for (size_t i = 0; i < sizeof versions / sizeof versions[0]; i++) {
+        char command[64];
+        snprintf(command, sizeof command, "sh test/docs.sh changes-%s", versions[i]);
+        CHECK(system(command) == 0, "Changes lists version %s", versions[i]);
+    }
     mk_v3 r = mk_q_rotate(mk_q_axis_angle(mk_v3_make(0, 0, 1), T_PI / 2), mk_v3_make(1, 0, 0));
     CHECK(vd(r, mk_v3_make(0, 1, 0)) < 1e-15, "x turned 90 deg about z is y (error %.2g)", vd(r, mk_v3_make(0, 1, 0)));
     double worst_c = 0, worst_m = 0, worst_u = 0, worst_x = 0, worst_l = 0;
@@ -46,7 +53,7 @@ int main(void)
     double ie = vd(mk_q_rotate(q, mk_v3_make(1, 2, 3)), mk_q_rotate(e, mk_v3_make(1, 2, 3)));
     CHECK(ie < 1e-12, "1000 steps at constant omega equal one turn of omega t (error %.2g)", ie);
     CHECK(mk_v3_len(mk_v3_norm(mk_v3_make(0, 0, 0))) == 0, "the unit vector of zero is zero, not NaN");
-    CHECK(strcmp(MK_VERSION, "1.20.3") == 0 && MK_VERSION_MAJOR == 1 && MK_VERSION_MINOR == 20 && MK_VERSION_PATCH == 3, "mathkit version %s", MK_VERSION);
+    CHECK(strcmp(MK_VERSION, "1.21.2") == 0 && MK_VERSION_MAJOR == 1 && MK_VERSION_MINOR == 21 && MK_VERSION_PATCH == 2, "mathkit version %s", MK_VERSION);
     { /* a zero axis gives the identity */
         mk_quat z = mk_q_axis_angle(mk_v3_make(0, 0, 0), 1);
         CHECK(z.w == 1 && z.x == 0 && z.y == 0 && z.z == 0, "a zero axis gives the identity (got %g, %g, %g, %g)", z.w, z.x, z.y, z.z);
@@ -78,5 +85,19 @@ int main(void)
         CHECK(a == 1 && b == 1 && c == 0 && signbit(c) && d == INFINITY, "lerp(1, inf, 0) %g, lerp(1, -inf, 0) %g, lerp(-0, 1, 0) %g (exactly a), lerp(1, inf, 1) %g", a, b,
               c, d);
     }
+    void vec_range_rows(void); /* after main, so the version row stays on line 49 */
+    vec_range_rows();
     return wrong;
+}
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <string.h>
+void vec_range_rows(void)
+{
+    mk_v3 v = {0x1p600, 0, 0}, tiny = {0x1p-600, 0, 0};
+    const mk_quat q = mk_q_from_rotvec(v);
+    CHECK(mk_v3_len(v) == v.x && mk_v3_len(tiny) == tiny.x && isfinite(q.w) && isfinite(q.x), "mk_v3_len of (2^600, 0, 0) and (2^-600, 0, 0) exactly, and the rotation of the first finite");
+    v = mk_q_rotate((mk_quat){0, 0, 0, 1}, (mk_v3){0x1p1023, 0, 0});
+    CHECK(v.x == -0x1p1023 && v.y == 0 && v.z == 0, "a half turn about z of (2^1023, 0, 0): (%a, %g, %g), (-2^1023, 0, 0)", v.x, v.y, v.z);
 }

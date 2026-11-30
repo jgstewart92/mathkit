@@ -131,6 +131,59 @@ static int carved(const tm_mesh *S, double h, mk_sdf *g)
     return r;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static double below_cut(const double *p, void *offset) { return 2 - (p[2] - *(const double *)offset); }
+static int translated_stitch(double offset, int inward, int repeated, mk_graft_report *r)
+{
+    const double source[12] = {0,0,0, 4,0,0, 0,4,0, 0,0,4};
+    const double patch[24] = {0,0,2, 2,0,2, 0,2,2, 0,0,4, 8,0,0, 9,0,0, 8,1,0, 8,0,1};
+    const int faces[12] = {0,2,1, 0,1,3, 0,3,2, 1,2,3};
+    int pf[24] = {0,1,3, 0,3,2, 1,2,3};
+    double v[12], pv[24];
+    for (int i = 0; i < 12; i++) v[i] = source[i] + offset;
+    for (int i = 0; i < 24; i++) pv[i] = patch[i] + offset;
+    for (int t = 0; t < 4; t++)
+        for (int k = 0; k < 3; k++) pf[9 + 3 * t + k] = 4 + faces[3 * t + (inward ? 2 - k : k)];
+    if (repeated) memcpy(pf + 21, pf + 9, 3 * sizeof *pf);
+    mk_graft g = {0};
+    mk_gmesh out = {0};
+    const int init = mk_graft_init(&g, v, 4, faces, 4, below_cut, &offset, 0, 0);
+    const int rc = init ? -1 : mk_graft_stitch(&g, pv, 8, pf, 7 + repeated, 0.1, &out, r);
+    mk_gmesh_free(&out), mk_graft_free(&g);
+    return rc;
+}
+static void range_rows(void)
+{
+    for (int inward = 0; inward <= 1; inward++) {
+        mk_graft_report at_origin = {0}, open = {0};
+        const int expected = inward ? MK_GRAFT_INVERTED : MK_GRAFT_SPLIT;
+        const int ordinary = translated_stitch(0, inward, 0, &at_origin);
+        const int open_status = translated_stitch(3, inward, 1, &open);
+        const double offsets[] = {100000.1234, 1e12};
+        for (int i = 0; i < 2; i++) {
+            mk_graft_report r = {0};
+            const int rc = translated_stitch(offsets[i], inward, 0, &r);
+            CHECK(ordinary == expected && at_origin.dropped_abs == 9.0 / 6 - 8.0 / 6 &&
+                  open_status >= 0 && fabs(open.dropped_abs - 1.0 / 3) < 1e-12 &&
+                  rc == expected && r.pieces == 2 && r.ndropped == 1 && r.inverted == inward &&
+                  fabs(r.vol0 - 64.0 / 6) < 1e-12 && fabs(r.vol1 - 64.0 / 6) < 1e-12 && fabs(r.dropped_abs - 1.0 / 6) < 1e-12 &&
+                  fabs(at_origin.vol0 - r.vol0) < 1e-12 && fabs(at_origin.vol1 - r.vol1) < 1e-12,
+                  "stitched tetrahedron and %s speck at offset %.10g: status %d (%d), source %.12g, kept %.12g, dropped %.12g; ordinary speck %.17g, open %.17g",
+                  inward ? "inward" : "outward", offsets[i], rc, expected, r.vol0, r.vol1, r.dropped_abs, at_origin.dropped_abs, open.dropped_abs);
+        }
+    }
+    int n[3] = {2, 2, 2};
+    const double lo[3] = {0x1p60, 0x1p60, 0x1p60};
+    const float F[8] = {-1, 1, 1, 1, 1, 1, 1, 1};
+    mk_gmesh M = {0};
+    const int r = mk_mtet(F, n, lo, 1, &M);
+    CHECK(r == -1, "mk_mtet with lo 2^60 and h 1 (an edge's fraction of h not held by a coordinate): %d (-1)", r);
+    if (!r) mk_gmesh_free(&M);
+}
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -571,5 +624,6 @@ int main(int argc, char **argv)
               k, na, zr.reason, zr.snap);
     }
     mk_gmesh_free(&O), mk_gmesh_free(&P), free(To), free(PV), mk_graft_free(&G), mk_sdf_free(&g), tm_free(&S);
+    range_rows();
     return wrong;
 }

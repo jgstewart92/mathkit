@@ -22,7 +22,16 @@ static inline double mk_pchip_interior(double d0, double d1, double h0, double h
     (void)w1, (void)w2;
     return 0.5 * (d0 + d1); /* planted fault: the arithmetic mean, which can overshoot */
 #else
-    return (w1 + w2) / (w1 / d0 + w2 / d1);
+    double m = (w1 + w2) / (w1 / d0 + w2 / d1);
+#if defined(MK_MUTATE) && MK_MUTATE == 1065
+    if (0) { /* planted fault 1065: the reciprocals past the range kept */
+#else
+    if ((m == 0 || !isfinite(m)) && isfinite(d0) && isfinite(d1)) {
+#endif
+        const long double a = 2 * (long double)h1 + h0, b = (long double)h1 + 2 * (long double)h0;
+        m = (double)((a + b) / (a / d0 + b / d1));
+    }
+    return m;
 #endif
 }
 static inline double mk_pchip_end(double d0, double d1, double h0, double h1)
@@ -40,6 +49,12 @@ static inline int mk_locate(const double *x, int n, double q, double *t)
     int lo = 0, hi = n - 1;
     while (hi - lo > 1) { int mid = lo + (hi - lo) / 2; if (x[mid] <= q) lo = mid; else hi = mid; }
     *t = (q - x[lo]) / (x[lo + 1] - x[lo]);
+#if defined(MK_MUTATE) && MK_MUTATE == 1066
+    if (0) /* planted fault 1066: a width past the range kept */
+#else
+    if (!isfinite(x[lo + 1] - x[lo]))
+#endif
+        *t = (q * 0.5 - x[lo] * 0.5) / (x[lo + 1] * 0.5 - x[lo] * 0.5);
     return lo;
 }
 /* PCHIP slopes m[n] (n >= 2) */

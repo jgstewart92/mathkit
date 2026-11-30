@@ -62,6 +62,20 @@ static double ref(const double *x, const double *y, int n, double q)
     return pchip(x, n, &l, y);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    double x[3] = {0, 1, 2}, s = 0x1p-1030, y[3] = {0, s, 2 * s}, m[3];
+    mk_pchip_slopes(x, y, 3, m);
+    CHECK(m[1] == s, "PCHIP on the line y = 2^-1030 x: the middle slope %a (2^-1030, the secants' reciprocals past the range)", m[1]);
+    double xl[2] = {-0x1p1023, 0x1p1023}, t;
+    mk_locate(xl, 2, 0, &t);
+    CHECK(t == 0.5, "mk_locate of 0 between -2^1023 and 2^1023: fraction %g (0.5)", t);
+}
 int main(void)
 {
     long diff = 0, diff2 = 0, total = 0;
@@ -145,5 +159,6 @@ int main(void)
               "halfway between -1e308 and 1e308, linear, linear n 3, Hermite and PCHIP n 2, v3_lerp: %g %g %g %g %g (0); at the end of {1, 1e-17}: %g, %g", a, b, c, d,
               v, e, f);
     }
+    range_rows();
     return wrong;
 }

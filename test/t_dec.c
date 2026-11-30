@@ -168,6 +168,37 @@ static long crossings(const double *V, const int *T, int nt)
 }
 static int half(const double *p, void *ctx) { (void)ctx; return p[2] > 0; }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* f run in a child process: a crash or a sanitizer's stop there fails the row, not the test */
+static int kid_ok_(int (*f)(void))
+{
+    fflush(NULL);
+    const pid_t pid = fork();
+    if (pid == 0) _Exit(f() ? 0 : 1);
+    if (pid < 0) return 0;
+    int s = 0;
+    return waitpid(pid, &s, 0) == pid && WIFEXITED(s) && WEXITSTATUS(s) == 0;
+}
+
+static int dec_grid(void)
+{
+    mk_dec_ c = {0};
+    c.gs = 1;
+    const mk_dv3_ d[] = {{-1e12, -1e12, -1e12}, {1e12, 1e12, 1e12}, {0, 0, 0}};
+    int lo[3], hi[3];
+    return mk_dec_cells_(&c, d, lo, hi) == 1;
+}
+static void range_rows(void)
+{
+    CHECK(kid_ok_(dec_grid), "a triangle 2e12 cells across: entered in every cell (1) before its cell numbers are converted to int");
+}
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -466,5 +497,6 @@ int main(int argc, char **argv)
         t_gd_free(c.VA), t_gd_free(c.VO), t_gd_free(c.NVT), t_gd_free(c.CVT), t_gd_free(c.MARK), t_gd_free(c.deadv), t_gd_free(c.bnd), t_gd_free(c.N0);
     }
     CHECK(t_guard_bad == 0, "every block the decimation allocated kept its guard bytes: %ld written over", t_guard_bad);
+    range_rows();
     return wrong;
 }

@@ -171,8 +171,33 @@ static double cheb_t(int d, double t)
     return b;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static int ident_op_(void *ctx, const double *x, double *y) { (void)ctx; y[0] = x[0]; return 0; }
+static void range_rows(void)
+{
+    double b = 0, x = 0x1p-600;
+    mk_gmres_report R;
+    int r = mk_gmres_op(1, ident_op_, NULL, NULL, NULL, &b, &x, NULL, NULL, &R);
+    CHECK(r == 0 && x == 0, "GMRES on 1 x = 0 from x 2^-600 (its square underflows): %d, x %a (0)", r, x);
+    int rp[2] = {0, 1}, col[1] = {0};
+    double val = 1e-310;
+    mk_csr A = {1, rp, col, &val};
+    mk_cheb C;
+    r = mk_cheb_init(&C, &A, NULL);
+    CHECK(r == -1, "mk_cheb_init on the 1 x 1 matrix 1e-310 (its inverse past the range): %d (-1)", r);
+    if (!r) mk_cheb_free(&C);
+    val = NAN;
+    r = mk_cheb_init(&C, &A, NULL);
+    CHECK(r == -1, "mk_cheb_init on a NaN matrix: %d (-1)", r);
+    if (!r) mk_cheb_free(&C);
+}
 int main(void)
 {
+    CHECK(system("sh test/docs.sh gmres") == 0, "GMRES documents separation of the right-hand side and the solution");
     /* ---- GMRES against the reference: convection-diffusion 48 x 48 (2304 unknowns, one block of rows), m 10 ---- */
     mk_csr C;
     const int k = 48;
@@ -550,5 +575,6 @@ int main(void)
         mk_cheb_free(&S), mk_csr_free(&M);
     }
     mk_csr_free(&C), free(xt), free(b), free(x), free(xr), free(dinv);
+    range_rows();
     return wrong;
 }

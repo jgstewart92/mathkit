@@ -68,6 +68,13 @@ static inline int mk_sdf_cmp_(const void *a, const void *b)
 }
 typedef struct { double x; int s; } mk_sdf_x_; /* a crossing along a row: where, and the sign of the face normal's x */
 static inline int mk_sdf_dcmp_(const void *a, const void *b) { const double x = ((const mk_sdf_x_ *)a)->x, y = ((const mk_sdf_x_ *)b)->x; return (x > y) - (x < y); }
+/* Give each shared edge to one of its projected triangles using a half-open edge rule.
+   Orient the edge with the projected triangle counterclockwise, independent of its mesh winding. */
+static inline int mk_sdf_edge_(const double *a, const double *b, double orient)
+{
+    const int forward = a[2] != b[2] ? a[2] < b[2] : a[1] < b[1];
+    return forward == (orient > 0);
+}
 /* the crossings of the ray along x through (y, z) with every triangle, ascending in *xs (grown as needed): their count,
    or -1 for no memory. O(triangles). */
 static inline long mk_sdf_rowx_(const double *V, const int *T, int nt, double y, double z, mk_sdf_x_ **xs, size_t *cap)
@@ -80,7 +87,12 @@ static inline long mk_sdf_rowx_(const double *V, const int *T, int nt, double y,
         const double w0 = by * cz - bz * cy, w1 = cy * az - cz * ay, w2 = ay * bz - az * by;
         if (!((w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0))) continue;
         const double s = w0 + w1 + w2;
-        if (s == 0) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 1164
+        if (s == 0) continue; /* give a shared edge to both triangles on the retry ray */
+#else
+        if (s == 0 || (w0 == 0 && !mk_sdf_edge_(B, C, s)) || (w1 == 0 && !mk_sdf_edge_(C, A, s)) ||
+            (w2 == 0 && !mk_sdf_edge_(A, B, s))) continue;
+#endif
         if ((size_t)m == *cap) {
             const size_t c2 = *cap ? 2 * *cap : 64;
             mk_sdf_x_ *x2 = realloc(*xs, sizeof **xs * c2);
@@ -264,13 +276,20 @@ static inline int mk_sdf_check_(const double *V, int nv, const int *T, int nt, d
         if (T[q] < 0 || T[q] >= nv) return -1;
         for (int a = 0; a < 3; a++) in[a] = fmin(in[a], V[3 * (size_t)T[q] + a]), in[3 + a] = fmax(in[3 + a], V[3 * (size_t)T[q] + a]);
     }
+    /* Each projected edge determinant subtracts two products bounded by dy * dz.
+       The crossing numerator sums three such weights times x, and its denominator sums the weights. */
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1165)
+    const double dy = in[4] - in[1], dz = in[5] - in[2];
+    const double xmax = fmax(fabs(in[0]), fabs(in[3]));
+    if (!isfinite((6 * (dy * dz)) * fmax(1, xmax))) return -1;
+#endif
     return 0;
 }
 static inline int mk_sdf_grid_(const double *V, const int *T, int nt, int flags, size_t N, double extra, mk_sdf *g);
 /* Fills g for the mesh (nv vertices, nt triangles) with node spacing h over the mesh's box plus margin on every side;
    flags any of MK_SDF_FILL, MK_SDF_EXACT, MK_SDF_LATTICE. Returns 0, or -1 with *g zeroed for a bad mesh (nv or nt < 1,
-   an index out of range, a coordinate not finite), h not finite and > 0, margin not finite and >= 0, a node count that
-   overflows (refused before anything is allocated), or no memory. Free g with mk_sdf_free. */
+   an index out of range, a coordinate not finite, or the projected crossing arithmetic outside double range), h not
+   finite and > 0, margin not finite and >= 0, a node count that overflows (refused before anything is allocated), or no memory. Free g with mk_sdf_free. */
 static inline int mk_sdf_mesh(const double *V, int nv, const int *T, int nt, double h, double margin, int flags, mk_sdf *g)
 {
     memset(g, 0, sizeof *g);
@@ -361,7 +380,12 @@ static inline int mk_sdf_sign_(const double *V, const int *T, int nt, const mk_s
                 const double w0 = by * cz - bz * cy, w1 = cy * az - cz * ay, w2 = ay * bz - az * by;
                 if (!((w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0))) continue;
                 const double s = w0 + w1 + w2;
-                if (s == 0) continue; /* the triangle seen edge-on */
+#if defined(MK_MUTATE) && MK_MUTATE == 1163
+                if (s == 0) continue; /* give a shared edge to both triangles on the first ray */
+#else
+                if (s == 0 || (w0 == 0 && !mk_sdf_edge_(B, C, s)) || (w1 == 0 && !mk_sdf_edge_(C, A, s)) ||
+                    (w2 == 0 && !mk_sdf_edge_(A, B, s))) continue;
+#endif
                 if (ncr == capc) {
                     mk_sdf_cross_ *c2 = realloc(cr, sizeof *cr * (capc *= 2));
                     if (!c2) { free(cr), cr = NULL; break; }
@@ -710,7 +734,11 @@ static inline double mk_sdf_sample(const mk_sdf *g, const double *p)
             c[a] = i0[a] + s < g->n[a] ? i0[a] + s : i0[a];
             w *= s ? t[a] : 1 - t[a];
         }
-        v += w * (double)g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])];
+#if defined(MK_MUTATE) && MK_MUTATE == 1087
+        v += w * (double)g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])]; /* planted fault 1087: 0 inf */
+#else
+        if (w != 0) v += w * (double)g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])];
+#endif
     }
     return v;
 }

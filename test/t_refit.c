@@ -14,6 +14,17 @@
    too; refusals; the bound by brute force in long double on tetrahedra whose raw builds are full of needles to the
    decimator (never MET past it, and MET without the clean-up); the bound's own check on sheets; with OpenMP, the same
    bytes at 1, 2 and 12 threads. */
+#include "../include/mk_geom.h"
+#include <stdlib.h>
+static int fail_dec_alloc;
+static void *dec_malloc(size_t n)
+{
+    if (fail_dec_alloc) { fail_dec_alloc = 0; return NULL; }
+    return malloc(n);
+}
+#define malloc dec_malloc
+#include "../include/mk_dec.h"
+#undef malloc
 #include "../include/mk_refit.h"
 #include "t.h"
 #include "tmesh.h"
@@ -143,6 +154,106 @@ static void sheet(tm_mesh *m, double cx, double cy, double z0, double L, int n)
         }
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static const int xr_t_[12] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+static const double xr_v_[12] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+static void range_rows(void)
+{
+    {
+        const int faces[12] = {0,2,1, 0,1,3, 0,3,2, 1,2,3};
+        mk_refit_opts o;
+        mk_refit_defaults(&o, 1);
+        o.h = 0.125, o.vmin = 0;
+        mk_gmesh m;
+        const int built = mk_refit(xr_v_, 4, faces, 4, NULL, 0, &o, &m, NULL);
+        const int valid = built == MK_REFIT_OK && m.nt > 0;
+        mk_gmesh_free(&m);
+        fail_dec_alloc = 1;
+        const int rc = mk_refit(xr_v_, 4, faces, 4, NULL, 0, &o, &m, NULL);
+        CHECK(valid && !fail_dec_alloc && rc == -1 && !m.V && !m.T && !m.nt,
+              "refit when its decimator's first malloc fails: status %d, %d faces (-1, empty)", rc, m.nt);
+        mk_gmesh_free(&m);
+    }
+    {
+        const double sheetv[12] = {0,0,0, 2,0,0, 2,2,0, 0,2,0};
+        const int sheett[6] = {0,1,2, 0,2,3};
+        mk_refit_opts opt;
+        double *fields[] = {&opt.nact, &opt.shell, &opt.shell_h, &opt.thin, &opt.gap_h, &opt.gap_ok,
+                            &opt.gap_step, &opt.vmin, &opt.dec_h, &opt.maxedge, &opt.mm, &opt.grow_tol};
+        int valid = 0, refused = 0;
+        const int count = (int)(sizeof fields / sizeof fields[0]);
+        for (int i = -1; i < count; i++) {
+            mk_refit_defaults(&opt, 1);
+            opt.h = 0.25, opt.vmin = 0;
+            if (i >= 0) *fields[i] = INFINITY;
+            mk_gmesh m;
+            const int rc = mk_refit(sheetv, 4, sheett, 2, NULL, 0, &opt, &m, NULL);
+            if (i < 0) valid = rc == MK_REFIT_OK && m.nt > 0;
+            else refused += rc == -1 && !m.V && !m.T && !m.nt;
+            mk_gmesh_free(&m);
+        }
+        CHECK(valid && refused == count, "open sheet, one infinite refit option at a time: %d of %d refused with empty output", refused, count);
+    }
+    double V[15];
+    for (int i = 0; i < 12; i++) V[i] = xr_v_[i] + (i % 3 == 0 ? 3 : 0);
+    V[12] = V[13] = V[14] = 0.125;
+    mk_refit_obj a, b;
+    mk_refit_pair R;
+    mk_refit_opts o;
+    mk_refit_defaults(&o, 1);
+    o.reach = 10, o.gap_ok = 0;
+    const int ok = !mk_refit_obj_init(&a, xr_v_, 4, xr_t_, 4, 1) && !mk_refit_obj_init(&b, V, 5, xr_t_, 4, 1);
+    const int r = ok ? mk_refit_check(&a, &b, &o, &R) : -1;
+    CHECK(ok && r == 0 && R.b_in_a == 0, "mk_refit_check, a tetrahedron 3 off the unit one, its pool's unused fifth vertex inside it: %d, %ld vertices inside (0)", r, ok ? R.b_in_a : -1L);
+    if (ok) mk_refit_obj_free(&a), mk_refit_obj_free(&b);
+    for (int k = 0; k < 2; k++) {
+        fflush(NULL);
+        const pid_t pid = fork();
+        if (pid == 0) {
+            alarm(2);
+            mk_refit_opts z;
+            mk_refit_defaults(&z, 1);
+            z.hmin = k ? DBL_MAX : DBL_TRUE_MIN, z.edge = 0;
+            mk_refit_report rep;
+            mk_gmesh out;
+            const int rc = mk_refit(xr_v_, 4, xr_t_, 4, NULL, 0, &z, &out, &rep);
+            if (!rc) mk_gmesh_free(&out);
+            _exit(rc == -1 ? 0 : 1);
+        }
+        int status = 0;
+        if (pid > 0) waitpid(pid, &status, 0);
+        CHECK(pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0, "mk_refit with hmin %s (its spacing cannot grow): -1 within 2 s", k ? "DBL_MAX" : "2^-1074");
+    }
+    mk_refit_opts first;
+    mk_refit_defaults(&first, 1);
+    first.h = 0.125, first.vmin = 0, first.dec_h = 0, first.edge = 0;
+    mk_gmesh initial = {0};
+    mk_refit_report ir;
+    const int rc = mk_refit(xr_v_, 4, xr_t_, 4, NULL, 0, &first, &initial, &ir);
+    CHECK(rc == 0, "the unit tetrahedron rebuilt at h 1/8: %d", rc);
+    if (rc) return;
+    const double base = ir.vol_out;
+    mk_gmesh_free(&initial);
+    int over = 0, bad = 0;
+    double worst = 0;
+    for (int k = 1; k <= 6; k++) {
+        mk_refit_opts g = first;
+        g.grow_max = 0.5, g.grow_tol = 1e-4, g.tries_target = 10, g.target = (1 + 0.1 * k) * base;
+        mk_gmesh m = {0};
+        mk_refit_report rr;
+        const int s = mk_refit(xr_v_, 4, xr_t_, 4, NULL, 0, &g, &m, &rr);
+        bad += s != 0, over += rr.vol_out > g.target, worst = fmax(worst, rr.vol_out / g.target);
+        mk_gmesh_free(&m);
+    }
+    CHECK(!bad && !over, "grown to targets 1.1 to 1.6 times its volume: %d of 6 past the target (the most %.9g of it), %d failed", over, worst, bad);
+}
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -701,5 +812,6 @@ int main(int argc, char **argv)
 #endif
     }
     mk_refit_obj_free(&ob), mk_refit_obj_free(&oa), tm_free(&A), tm_free(&Bm);
+    range_rows();
     return wrong;
 }

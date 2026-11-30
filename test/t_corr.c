@@ -125,6 +125,38 @@ static double now_us(void)
     return 1e6 * (double)ts.tv_sec + 1e-3 * (double)ts.tv_nsec;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    const double xx[2] = {2, 3}, yy[2] = {0x1p1022, 0x1.8p1023};
+    mk_linefit fit;
+    int rc = mk_ols_line(xx, yy, NULL, 2, &fit);
+    CHECK(rc == 0 && fit.slope == 0x1p1023 && fit.intercept == -0x1.8p1023, "line through (2, 2^1022) and (3, 1.5 2^1023): slope %a, intercept %a (-1.5 2^1023), status %d", fit.slope, fit.intercept, rc);
+    const double xy[3] = {0, 1, 2}, wt[3] = {-DBL_TRUE_MIN, DBL_MAX, DBL_MAX};
+    CHECK(mk_ols_line(xy, xy, wt, 3, &fit) == -1, "a weight of -2^-1074 beside weights of DBL_MAX: refused (-1), not scaled to -0 and skipped");
+    for (int big = 0; big < 2; big++) {
+        const double s = big ? 0x1p600 : 0x1p-600;
+        mk_wwelford w, l, r;
+        mk_wwelford_init(&w), mk_wwelford_init(&l), mk_wwelford_init(&r);
+        mk_wwelford_add(&w, 0, s), mk_wwelford_add(&w, 1, s);
+        mk_wwelford_add(&l, 0, s), mk_wwelford_add(&r, 1, s), mk_wwelford_merge(&l, &r);
+        const double vw = mk_wwelford_var(&w, MK_WVAR_REL), vl = mk_wwelford_var(&l, MK_WVAR_REL);
+        CHECK(vw == 0.5 && vl == 0.5 && (!big || l.m2 == 0x1p599), "mk_wwelford, 0 and 1 of weight %a each (the squares past the range): reliability variance %.17g added, %.17g merged (0.5), merged m2 %a", s, vw, vl, l.m2);
+    }
+    for (int small = 0; small < 2; small++) {
+        const double weight = small ? 0x1p-1060 : 1;
+        mk_wwelford w, l, r;
+        mk_wwelford_init(&w), mk_wwelford_init(&l), mk_wwelford_init(&r);
+        mk_wwelford_add(&w, 0x1p1023, weight), mk_wwelford_add(&w, -0x1p1023, weight);
+        mk_wwelford_add(&l, 0x1p1023, weight), mk_wwelford_add(&r, -0x1p1023, weight), mk_wwelford_merge(&l, &r);
+        CHECK(w.mean == 0 && l.mean == 0 && (small ? w.m2 == 0x1p987 && l.m2 == 0x1p987 : isinf(w.m2) && isinf(l.m2)),
+              "mk_wwelford, 2^1023 and -2^1023 of weight %a: means %.17g added, %.17g merged (0), m2 %a and %a (%s)", weight, w.mean, l.mean, w.m2, l.m2, small ? "2^987" : "past the range");
+    }
+}
 int main(void)
 {
     enum { N = 2000 };
@@ -763,5 +795,6 @@ int main(void)
                   tk[0] / 2000, tk[1] / 2000, tk[2] / 2000, tk[3] / 2000, ts[0] / 2000, ts[1] / 2000, ts[2] / 2000, ts[3] / 2000, td / 2000);
         }
     }
+    range_rows();
     return wrong;
 }

@@ -155,6 +155,79 @@ static void outward(tm_mesh *m)
     if (tm_volume(m->V, m->T, m->nt) < 0)
         for (int t = 0; t < m->nt; t++) { const int x = m->T[3 * t + 1]; m->T[3 * t + 1] = m->T[3 * t + 2], m->T[3 * t + 2] = x; }
 }
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static const double xt_v_[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+static const int xt_t_[] = {0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3};
+static void scaled_normal_rows(void)
+{
+    const double P[] = {0.125, 0.125, 0.125}, R = 2;
+    const double scale[] = {1, 0x1p600, 0x1p-600, 0x1p-1074};
+    mk_cut_opts opts;
+    mk_cut_defaults(&opts, 1);
+    {
+        mk_cut_probe probe;
+        const double direction[3] = {1, 2, 3}, large[3] = {0x1p600, 0x1p601, 3 * 0x1p600};
+        double r = 0, area = 0, ref_r = 0, ref_area = 0;
+        int m = 0, nested = 0, ref_m = 0, ref_nested = 0;
+        const int init = mk_cut_probe_init(&probe, xt_v_, 4, xt_t_, 4, &opts);
+        const int ref = init ? -1 : mk_cut_probe_loop(&probe, P, direction, &ref_r, &ref_area, &ref_m, &ref_nested);
+        const int rc = init ? -1 : mk_cut_probe_loop(&probe, P, large, &r, &area, &m, &nested);
+        CHECK(!ref && !rc && r == ref_r && area == ref_area && m == ref_m && nested == ref_nested && mk_cut_probe_inside(&probe, P),
+              "tetrahedron loop probe with the normal scaled by 2^600: status %d, %d steps, same radius and area", rc, m);
+        mk_cut_probe_free(&probe);
+    }
+    for (int clip = 0; clip <= 1; ++clip) {
+        mk_cut_out ref = {0};
+        for (int i = 0; i < 4; ++i) {
+            const double N[] = {scale[i], 2 * scale[i], 3 * scale[i]};
+            mk_cut_out out;
+            int rc = clip ? mk_cut_clip(xt_v_, 4, xt_t_, 4, 1, P, N, &opts, &out)
+                          : mk_cut_loops(xt_v_, 4, xt_t_, 4, 1, P, N, &R, &opts, &out);
+            int ok = rc == 0 && out.nloop == 1 && out.nreg == 2 && out.ncapt == 1;
+            if (i && ok) {
+                ok = out.nv == ref.nv && out.nt == ref.nt && ref.ncapt == 1
+                  && !memcmp(out.V, ref.V, 3 * (size_t)out.nv * sizeof *out.V)
+                  && !memcmp(out.T, ref.T, 3 * (size_t)out.nt * sizeof *out.T)
+                  && !memcmp(out.reg, ref.reg, (size_t)out.nt * sizeof *out.reg)
+                  && !memcmp(out.capT, ref.capT, 3 * sizeof *out.capT)
+                  && !memcmp(out.side, ref.side, 2 * sizeof *out.side)
+                  && out.looparea[0] == ref.looparea[0] && out.loopr[0] == ref.loopr[0];
+            }
+            if (i == 0) ref = out;
+            else {
+                CHECK(ok && ref.nreg == 2 && ref.nloop == 1, "%s of a tetrahedron with normal (1,2,3) times %a: rc %d, same loop, caps and two pieces", clip ? "clip" : "loop cut", scale[i], rc);
+                mk_cut_free(&out);
+            }
+        }
+        mk_cut_free(&ref);
+    }
+}
+static void probe_rows(void)
+{
+    scaled_normal_rows();
+    mk_cut_opts o;
+    mk_cut_defaults(&o, 1);
+    mk_cut_probe p;
+    int T[12];
+    memcpy(T, xt_t_, sizeof T);
+    for (int j = 0; j < 12; ++j) if (T[j] == 3) T[j] = 4;
+    int r = mk_cut_probe_init(&p, xt_v_, 4, T, 4, &o);
+    CHECK(r == -1, "mk_cut_probe_init with a corner index 4 of 4 vertices: %d (-1, before the adjacency is built)", r);
+    mk_cut_probe_free(&p);
+    double V[12];
+    memcpy(V, xt_v_, sizeof V);
+    V[0] = NAN;
+    r = mk_cut_probe_init(&p, V, 4, xt_t_, 4, &o);
+    CHECK(r == -1, "mk_cut_probe_init with a NaN coordinate: %d (-1)", r);
+    mk_cut_probe_free(&p);
+    r = mk_cut_probe_init(&p, xt_v_, 4, xt_t_, 4, &o);
+    CHECK(r == 0, "mk_cut_probe_init on the unit tetrahedron: %d (0)", r);
+    mk_cut_probe_free(&p);
+}
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -233,6 +306,13 @@ int main(int argc, char **argv)
               rs, o.nreg, ok, za == 0, rel, dv, rs ? 0 : o.loopn[0], rs ? -1 : o.nv - nv, o.nsnapped, moved);
         const double off = rs ? 1 : capoff(&o, Ns);
         CHECK(!rs && off < 1e-15, "the snapped ring lies on the plane: %.1e at most", off);
+        const double ns[3] = {0, 0, 0x1p-600};
+        mk_cut_out small;
+        const int sr = mk_cut_loops(V, nv, T, nt, 1, Ps, ns, Rr, &om, &small);
+        CHECK(!rs && !sr && o.nsnapped == K && small.nsnapped == K && o.nv == small.nv &&
+              !memcmp(small.V, o.V, 3 * (size_t)o.nv * sizeof *o.V),
+              "snapped ring with the normal scaled by 2^-600: status %d, %d vertices snapped onto the same plane", sr, small.nsnapped);
+        mk_cut_free(&small);
         mk_cut_free(&o);
     }
     { /* the refusals on the U tube */
@@ -486,5 +566,6 @@ int main(int argc, char **argv)
         if (r2 == 0) mk_cut_free(&o);
         tm_free(&c);
     }
+    probe_rows();
     return wrong;
 }

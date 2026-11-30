@@ -65,6 +65,49 @@ static void ref3(float *D, int nx, int ny, int nz)
     free(f), free(v);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    const int ny = 8000, nz = 2;
+    float *d = malloc(sizeof *d * ny * nz);
+    int *lab = malloc(sizeof *lab * ny * nz);
+    if (!d || !lab) { CHECK(0, "the long line's memory"); free(d), free(lab); return; }
+    for (int q = 0; q < ny * nz; ++q) d[q] = MK_EDT_FAR, lab[q] = q;
+    d[3000 * nz + 1] = d[7000 * nz] = 0;
+    int ok = mk_edt3_label_f32(d, lab, sizeof *lab, 1, ny, nz) == 0;
+    for (int y = 0; y < ny; ++y)
+        for (int z = 0; z < nz; ++z) {
+            const int a = (y - 3000) * (y - 3000) + (z - 1) * (z - 1), b = (y - 7000) * (y - 7000) + z * z, best = a < b ? a : b;
+            if (best < (1 << 24)) ok &= d[y * nz + z] == (float)best;
+            ok &= (lab[y * nz + z] == 6001 && a <= b) || (lab[y * nz + z] == 14000 && b <= a);
+        }
+    CHECK(ok, "1 x 8000 x 2, sources (3000, 1) and (7000, 0): every distance exact and every label a nearest source's (at y 5000, z 0: %.0f, label %d)", (double)d[10000], lab[10000]);
+    free(d), free(lab);
+    float *f = malloc(sizeof *f * 8000), *w = malloc(sizeof *w * 16001);
+    int *v = malloc(sizeof *v * 8000);
+    if (f && w && v) {
+        for (int i = 0; i < 8000; ++i) f[i] = MK_EDT_FAR;
+        f[3000] = 1, f[7000] = 0;
+        mk_edt1_f32(f, f, 8000, w, v, w + 8000);
+    }
+    CHECK(f && w && v && f[5000] == 4000000, "mk_edt1_f32, 8000 long, sources 3000 (value 1) and 7000 (0): at 5000 %.0f (4000000), the float scratch not deciding", f && w && v ? (double)f[5000] : -1.0);
+    free(f), free(w), free(v);
+    const int n = (1 << 24) + 2;
+    float *g = malloc(sizeof *g * (size_t)n), *s = malloc(sizeof *s * (size_t)n), *zz = malloc(sizeof *zz * ((size_t)n + 1));
+    int *vv = malloc(sizeof *vv * (size_t)n);
+    if (g && s && zz && vv) {
+        for (int i = 0; i < n; ++i) g[i] = MK_EDT_FAR;
+        g[n - 2] = g[n - 1] = 0;
+        mk_edt1_f32(g, g, n, s, vv, zz);
+    }
+    CHECK(g && s && zz && vv && g[n - 2] == 0 && g[n - 1] == 0, "a line 2^24 + 2 long, its last two points sources: both 0 (%.0f, %.0f), no square of an index past 2^24 subtracted",
+          g && s && zz && vv ? (double)g[n - 2] : -1.0, g && s && zz && vv ? (double)g[n - 1] : -1.0);
+    free(g), free(s), free(zz), free(vv);
+}
 int main(void)
 {
     enum { NX = 23, NY = 17, NZ = 29, NV = NX * NY * NZ };
@@ -377,5 +420,6 @@ int main(void)
     CHECK(mk_edt3_f32(b, INT_MAX, INT_MAX, INT_MAX) == -1, "sides whose product passes a long refused");
     float one = 7;
     CHECK(!mk_edt3_f32(&one, 1, 1, 1) && one == 7, "a single point keeps its value");
+    range_rows();
     return wrong;
 }

@@ -60,6 +60,22 @@ static double vol(const double *V, int (*T)[3], int nt)
 }
 static double dist3(const double *a, const double *b) { return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    mk_vp P = {{2, 2, 2}, {0, 0, 0}, {0.03125, 0.03125, 0.03125}, {0, 0, 0}, {NULL, NULL, NULL}};
+    const double far[3] = {1e308, 0.5, 0.5}, far2[3] = {1e308, 1e308, 0.5};
+    double u[3];
+    mk_vp_vel(&P, far, u);
+    const int ok = u[0] == 0 && u[1] == 0 && u[2] == 0;
+    P.h[0] = P.h[1] = P.h[2] = 1;
+    mk_vp_vel(&P, far2, u);
+    CHECK(ok && u[0] == 0 && u[1] == 0 && u[2] == 0, "mk_vp_vel at x 1e308 (its grid coordinate past the range) and at (1e308, 1e308, 0.5): 0 off the grid, not NaN");
+}
 int main(void)
 {
     const int n = 33;
@@ -186,5 +202,6 @@ int main(void)
         mk_vp_eval(&P3, x3, A3, J3), mk_vp_vel(&P3, x3, u3), mk_vp_eval(&P4, x4, A4, J4);
         CHECK(isnan(A3[0]) && isnan(u3[0]) && isnan(mk_vp_div(&P3, x3, 1e-3)) && isnan(A4[0]), "a grid mk_vp_ok refuses (h < 0; an empty axis behind an out-of-range one) gives NaN from eval, vel and div, not numbers");
     }
+    range_rows();
     return wrong;
 }

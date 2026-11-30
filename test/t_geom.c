@@ -108,8 +108,79 @@ static void sphere(int nu, int nw) /* a UV sphere of radius 1 with poles, outwar
     }
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static const int xg_t_[12] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+static void range_rows(void)
+{
+    int okc = 1, okr = 1, oks = 1;
+    for (int e = -500; e <= 500; e += 100) {
+        const double s = ldexp(1, e), a[3] = {0, 0, 0}, b[3] = {s, 0, 0}, c[3] = {0, s, 0}, p[3] = {s / 4, s / 4, 0};
+        double w[3], q[3];
+        const double d = mk_closest_pt_tri(p, a, b, c, w, q);
+        okc &= d == 0 && w[0] == 0.5 && w[1] == 0.25 && w[2] == 0.25;
+        const double o[3] = {s / 4, s / 4, -s}, dir[3] = {0, 0, 1};
+        double t = 0;
+        mk_ray ray = mk_ray_make(o, dir);
+        okr &= mk_ray_tri(&ray, a, b, c, 0, 2 * s, &t, w) == 1 && t == s;
+    }
+    CHECK(okc, "mk_closest_pt_tri of a point inside a right triangle of side 2^e, e -500 to 500: distance 0, weights (1/2, 1/4, 1/4) exactly");
+    CHECK(okr, "mk_ray_tri through that triangle from s below: t = s exactly at every scale");
+    {
+        const double a[3] = {0, 0, 0}, b[3] = {1, 0, 0}, c[3] = {0, 1, 0}, o[3] = {0.25, 0.25, -DBL_TRUE_MIN}, dir[3] = {0, 0, DBL_TRUE_MIN};
+        double t = 0;
+        mk_ray ray = mk_ray_make(o, dir);
+        const int hit = mk_ray_tri(&ray, a, b, c, 0, 2, &t, NULL);
+        CHECK(hit == 1 && t == 1, "mk_ray_tri with direction 2^-1074 from 2^-1074 below: hit %d at t %g (1)", hit, t);
+    }
+    {
+        double V[12];
+        for (int i = 0; i < 12; i++) V[i] = (i == 3 || i == 7 || i == 11 ? 1 : 0) * 0x1p350;
+        const double p[3] = {0x1p347, 0x1p347, 0x1p347};
+        const double w = mk_winding_number(V, xg_t_, 4, p);
+        CHECK(isfinite(w) && fabs(w - 1) < 1e-14, "mk_winding_number inside a tetrahedron of side 2^350: %.17g (1)", w);
+    }
+    {
+        const int face[3] = {0, 1, 2};
+        const double v[9] = {-1, -1, -1, -1, 1, -1, -1, 0, 1}, p[3] = {1, 0, 0};
+        const double bigp[3] = {0x1p1023, 0, 0};
+        double bigv[9];
+        for (int i = 0; i < 9; i++) bigv[i] = v[i] * 0x1p1023;
+        const double w = mk_winding_number(v, face, 1, p), wb = mk_winding_number(bigv, face, 1, bigp);
+        CHECK(fabs(w) > 0.01 && fabs(wb - w) < 1e-15, "winding of a triangle across a displacement of 2^1024: %.17g, unit-scale %.17g", wb, w);
+    }
+    for (int e = -400; e <= 400; e += 400) {
+        const double s = scalbn(1, e), a[3] = {0, 0, 0}, b[3] = {s, 0, 0}, c[3] = {0, s, 0}, p[3] = {s / 4, s / 4, -s}, q[3] = {s / 4, s / 4, s};
+        oks &= mk_seg_tri_strict(p, q, a, b, c) == 1;
+    }
+    CHECK(oks, "mk_seg_tri_strict: a segment through a triangle's inside at scales 2^-400, 1 and 2^400 crosses (1)");
+    {
+        int ok = 1;
+        for (int e = -600; e <= 600; e += 600) {
+            const double s = scalbn(1, e), z = e < 0 ? 0 : 1;
+            const double a[3] = {0, 0, 0}, b[3] = {0, 0, 0}, c[3] = {s, 0, 0}, p[3] = {s / 2, 0, z};
+            double w[3], q[3];
+            const double d = mk_closest_pt_tri(p, a, b, c, w, q);
+            ok &= d == z * z && q[0] == s / 2 && q[1] == 0 && q[2] == 0 && w[2] == 0.5;
+        }
+        CHECK(ok, "repeated corner at scales 2^-600, 1 and 2^600: the closest edge point remains its midpoint, distance 0 or 1");
+    }
+    {
+        const double a[3] = {1, 0, 0x1p600}, b[3] = {0, 0, 0x1p100}, c[3] = {0, 1, 0x1p100};
+        const double o[3] = {0x1p-500, 0.25, 0}, dir[3] = {0, 0, 0x1p600};
+        const mk_ray r = mk_ray_make(o, dir);
+        double t = 0, w[3];
+        const int hit = mk_ray_tri(&r, a, b, c, 0, 0x1p-498, &t, w);
+        CHECK(hit == 1 && t == 0x1p-499, "one weighted ray term underflows before its large height is applied: hit %d at %a (2^-499)", hit, t);
+    }
+}
 int main(void)
 {
+    CHECK(system("sh test/docs.sh implementations") == 0, "the usage notes describe geometry helpers defined in the headers");
+    CHECK(system("sh test/docs.sh winding") == 0, "the winding number documents scaling before the solid-angle products");
     int cbad = 0;
     double cw = 0;
     for (int k = 0; k < 200000; k++) {
@@ -517,5 +588,6 @@ int main(void)
         }
         CHECK(same && in && plain, "zero-area triangles (corners on a line through an inward cube, a corner twice, a point) add 0: at %d points 1e-9 off the line the cube's winding number bit for bit, inside; a sliver 2^-40 off the line adds its formula's value (the sum bit for bit)", n);
     }
+    range_rows();
     return wrong;
 }

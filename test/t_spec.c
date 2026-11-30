@@ -4,6 +4,70 @@
 #include "../include/mk_rng.h"
 #include "t.h"
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* f run in a child process: a crash or a sanitizer's stop there fails the row, not the test */
+static int kid_ok_(int (*f)(void))
+{
+    fflush(NULL);
+    const pid_t pid = fork();
+    if (pid == 0) _Exit(f() ? 0 : 1);
+    if (pid < 0) return 0;
+    int s = 0;
+    return waitpid(pid, &s, 0) == pid && WIFEXITED(s) && WEXITSTATUS(s) == 0;
+}
+
+#include <limits.h>
+static int stft_far_(void)
+{
+    mk_spec s;
+    if (mk_spec_init(&s, 4, MK_WIN_RECT, 0, 1)) return 0;
+    double x[12] = {0};
+    double complex X[3];
+    int ok = 1;
+    for (int d = 0; d < 2; d++) {
+        mk_stft_frame(&s, x, 1, LONG_MAX, d, X);
+        for (int i = 0; i < 3; i++) ok &= creal(X[i]) == 0 && cimag(X[i]) == 0;
+    }
+    mk_spec_free(&s);
+    return ok;
+}
+static int overlap_min_(void)
+{
+    mk_spec s;
+    if (mk_spec_init(&s, 4, MK_WIN_RECT, 0, 1)) return 0;
+    double x[12] = {0}, pxx[3], pyy[3];
+    double complex pxy[3];
+    const int ok = mk_welch(&s, x, 12, INT_MIN, 0, MK_SPEC_DENSITY, pxx) == 1 && mk_csd(&s, x, x, 12, INT_MIN, 0, pxy, pxx, pyy) == 1;
+    mk_spec_free(&s);
+    return ok;
+}
+static void range_rows(void)
+{
+    CHECK(kid_ok_(stft_far_), "mk_stft_frame starting at LONG_MAX: all padding, zeros, its offsets never past LONG_MAX");
+    CHECK(kid_ok_(overlap_min_), "mk_welch and mk_csd with an overlap of INT_MIN: one segment each (the step n - noverlap in long)");
+    double complex xy[3] = {0x1p-600, 0x1p600, 0x1p-600};
+    double xx[3] = {0x1p-600, 0x1p600, 0x1p-500}, yy[3] = {0x1p-600, 0x1p600, 0x1p-500}, coh[3];
+    mk_coherence(xy, xx, yy, 3, coh);
+    CHECK(coh[0] == 1 && coh[1] == 1 && coh[2] == 0x1p-200, "mk_coherence at common scales 2^-600 and 2^600, and 2^-200: %a %a %a (1, 1, 2^-200)", coh[0], coh[1], coh[2]);
+    double win[4];
+    mk_window(MK_WIN_KAISER, 4, 1000, win);
+    int ok = win[2] == 1;
+    for (int i = 0; i < 4; i++) ok &= isfinite(win[i]) && win[i] >= 0 && win[i] <= 1;
+    mk_spec spec;
+    int r = mk_spec_init(&spec, 4, MK_WIN_KAISER, 1000, 1000);
+    CHECK(ok && r == 0 && spec.w[2] == 1, "the Kaiser window at beta 1000 (I0(1000) past the range): finite, in [0, 1], 1 at its centre");
+    if (!r) mk_spec_free(&spec);
+    r = mk_spec_init(&spec, 4, MK_WIN_KAISER, NAN, 1000);
+    CHECK(r == -1, "mk_spec_init with a Kaiser beta of NaN: %d (-1)", r);
+    if (!r) mk_spec_free(&spec);
+}
 int main(void)
 {
     CHECK(fabs(mk_bessel_i0(5) - 27.239871823604442) < 1e-12 && fabs(mk_bessel_i0(1) - 1.2660658777520082) < 1e-15,
@@ -103,5 +167,6 @@ int main(void)
         CHECK(r7 == -1 && rm == -1 && r0 == -1 && rn == -1 && ri == -1 && rk == 0, "spec init refuses window 7 and -1, fs 0, NaN and inf (%d %d %d %d %d); Kaiser at 48 kHz is 0 (%d)", r7,
               rm, r0, rn, ri, rk);
     }
+    range_rows();
     return wrong;
 }

@@ -32,6 +32,21 @@ static inline void mk_rng_seed(mk_rng *g, uint64_t seed, uint64_t stream)
     if (!(g->s[0] | g->s[1] | g->s[2] | g->s[3])) g->s[0] = 1; /* the one state xoshiro never leaves */
     g->has_spare = 0, g->spare = 0;
 }
+
+/* mk_rng_seed's streams overlap: stream r + 1 starts one splitmix step after stream r, so its words 0-2 are stream r's
+   words 1-3 (measured correlation between their first draws below noise, but not independent). mk_rng_seed2 mixes seed
+   and stream apart before combining them, so no two streams share a starting word by construction of the mix. */
+static inline void mk_rng_seed2(mk_rng *g, uint64_t seed, uint64_t stream)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 1120
+    uint64_t x = seed * 0x2545f4914f6cdd1dULL + stream * 0x9e3779b97f4a7c15ULL + 1; /* planted fault 1120: mk_rng_seed's sum */
+#else
+    uint64_t x = mk_mix64(seed) ^ mk_mix64(~stream * 0xd1b54a32d192ed03ULL);
+#endif
+    for (int i = 0; i < 4; i++) g->s[i] = mk_splitmix64(&x);
+    if (!(g->s[0] | g->s[1] | g->s[2] | g->s[3])) g->s[0] = 1;
+    g->has_spare = 0, g->spare = 0;
+}
 static inline uint64_t mk_rotl64(uint64_t v, int k) { return (v << (k & 63)) | (v >> (-k & 63)); }
 static inline uint64_t mk_rng_next(mk_rng *g)
 {

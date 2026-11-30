@@ -9,6 +9,13 @@ static void *t_malloc(size_t s) { t_mallocs++; return malloc(s); }
 #undef malloc
 #include "t.h"
 #include <limits.h>
+#include <sys/wait.h>
+
+#ifndef MK_MUTATE
+#define MK_MUTATE 0
+#endif
+#define T_NUMBER_(n) #n
+#define T_NUMBER(n) T_NUMBER_(n)
 
 static double fact(int k) { double f = 1; for (int i = 2; i <= k; i++) f *= i; return f; }
 static int pw;
@@ -25,8 +32,36 @@ static double spike(double x, void *c)
     return f[2] * exp(-f[0] * (x - f[1]) * (x - f[1])) + 1;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static double huge_fn_(double x, void *ctx) { (void)x, (void)ctx; return 0x1p1023; }
+static double near_pole_(double x, void *ctx) { int *n = ctx; if (x == 0) ++*n; return pow(x, -0.99); }
+static double sqabs_(double x, void *ctx) { (void)ctx; return sqrt(fabs(x)); }
+static void range_rows(void)
+{
+    double err, r = mk_gk15(huge_fn_, NULL, 0, 0x1p-1000, &err);
+    CHECK(isfinite(r) && fabs(r / 0x1p23 - 1) < 1e-14 && isfinite(err), "mk_gk15 of the constant 2^1023 over [0, 2^-1000]: %.17g (2^23), error %.3g", r, err);
+    int ends = 0, st;
+    r = mk_quad_adapt(near_pole_, &ends, 0, 1, 0, 1e-10, 2000, &err, &st);
+    CHECK(st == 1 && isfinite(r) && isfinite(err) && ends == 0, "mk_quad_adapt of x^-0.99 on [0, 1]: status %d (1), %.17g with error %.3g, finite; 0 not sampled (%d)", st, r, err, ends);
+    double rf = mk_quad_adapt(sqabs_, NULL, 0, 1, 1e-10, 0, 2000, &err, &st);
+    int st2;
+    double rr = mk_quad_adapt(sqabs_, NULL, 1, 0, 1e-10, 0, 2000, &err, &st2);
+    CHECK(st == 0 && st2 == 0 && fabs(rr + rf) <= 1e-12 && fabs(rf - 2.0 / 3) < 1e-9, "mk_quad_adapt of sqrt(|x|) from 1 to 0: status %d (0), %.17g, the negative of 0 to 1's %.17g", st2, rr, rf);
+}
 int main(void)
 {
+    int code = system("sh test/quad-degree.sh " T_NUMBER(MK_MUTATE));
+    int overflow = code != -1 && WIFEXITED(code) ? WEXITSTATUS(code) : -1;
+    if (overflow != 0 && (overflow < 65 || overflow > 67)) {
+        fputs("Could not compile the Legendre recurrence coefficients.\n", stderr);
+        return 2;
+    }
+    CHECK(!(overflow & 1), "Gauss-Legendre Newton recurrence at degree 2^30: integer intermediates fit");
+    CHECK(!(overflow & 2), "Gauss-Legendre weight recurrence at degree 2^30: integer intermediates fit");
     double x[40], w[40];
     int bad = 0, sharp = 1;
     for (int n = 1; n <= 20; n++) {
@@ -121,5 +156,6 @@ int main(void)
         CHECK(mk_gauss_legendre((1 << 30) + 1, gx, gw) == -1 && mk_gauss_legendre(INT_MAX, gx, gw) == -1,
               "mk_gauss_legendre refuses n = 2^30 + 1 and INT_MAX (2 k - 1 and (n + 1) / 2 past an int) before writing x or w");
     }
+    range_rows();
     return wrong;
 }

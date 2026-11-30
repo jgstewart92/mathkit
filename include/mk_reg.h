@@ -71,7 +71,7 @@ typedef struct {
 
 /* The best similarity T (rigid unless flags has MK_REG_SCALE) taking X[3 n] onto Y[3 n], weights w[n] (NULL: all 1;
    each finite and >= 0, some > 0). info may be NULL. 0, or -1 (T untouched) for n < 1, unknown flags, a coordinate or
-   weight not finite, a negative weight, or weights all 0. */
+   weight not finite, a negative weight, weights all 0, or a positive weight lost when scaled by the largest. */
 static inline int mk_reg_horn(const double *X, const double *Y, const double *w, long n, int flags, mk_sim *T, mk_reg_info *info)
 {
     if (!X || !Y || !T || n < 1 || (flags & ~MK_REG_SCALE)) return -1;
@@ -93,6 +93,11 @@ static inline int mk_reg_horn(const double *X, const double *Y, const double *w,
        weights to under 2, coordinates to under 2, the centred sets to under 2 again */
     const int ew = w ? ilogb(wmax) : 0, ex = xm > 0 ? ilogb(xm) : 0, ey = ym > 0 ? ilogb(ym) : 0;
 #define MK_REG_W_(i) (w ? ldexp(w[i], -ew) : 1.0)
+#if defined(MK_MUTATE) && MK_MUTATE == 1083
+    ; /* planted fault 1083: a weight lost in the scaling taken as 0 */
+#else
+    if (w) for (long i = 0; i < n; i++) if (w[i] > 0 && MK_REG_W_(i) == 0) return -1;
+#endif
     /* the centroids as the first point of weight > 0 plus the weighted mean of the differences from it: a set whose points
        all coincide then has its centroid exactly there, and its centred values exactly 0 (a plain weighted mean can be
        an ulp off, and those ulps, scaled up, gave a turn and free 1 where the data leave every turn free) */
@@ -285,11 +290,6 @@ typedef struct {
     double rms;  /* the last fit's kept pairs, after it (point to plane: their distances along the planes' normals) */
 } mk_icp_report;
 
-/* Moves the n points P (weights w, NULL: all 1; a point of weight 0 takes no part) onto the mesh in B from the guess
-   *T, which comes back as the result. o NULL: mk_icp_defaults(). rep may be NULL. Returns the status, or -1 (T
-   untouched) for a bad argument (no tree or an empty one, n < 1, a coordinate or weight not finite, a guess not finite
-   or of scale not above 0, maxit < 1, rtol < 0 or NaN, trim outside [0, 1), maxd NaN or not above 0, unknown flags, or
-   MK_ICP_PLANE with MK_REG_SCALE), no memory, or a fit that failed. */
 #if defined(__GNUC__)
 #define MK_REG_NOINLINE_ __attribute__((noinline)) /* GNU syntax: inlined into mk_icp, gcc's -Wmaybe-uninitialized misreads the query's untouched q */
 #else
@@ -299,12 +299,18 @@ MK_REG_NOINLINE_ static void mk_reg_nearest_(const mk_bvh *B, const double *Q, l
 {
     mk_bvh_nearest_many(B, Q, n, maxd2, d2, tri, C);
 }
+#undef MK_REG_NOINLINE_
 /* the unit normal of triangle t of the tree's mesh, (0, 0, 0) for one without area */
 static inline mk_v3 mk_reg_normal_(const mk_bvh *B, int t)
 {
     const double *a = B->V + 3 * (size_t)B->T[3 * (size_t)t], *b = B->V + 3 * (size_t)B->T[3 * (size_t)t + 1], *c = B->V + 3 * (size_t)B->T[3 * (size_t)t + 2];
     return mk_v3_norm(mk_v3_cross((mk_v3){b[0] - a[0], b[1] - a[1], b[2] - a[2]}, (mk_v3){c[0] - a[0], c[1] - a[1], c[2] - a[2]}));
 }
+/* Moves the n points P (weights w, NULL: all 1; a point of weight 0 takes no part) onto the mesh in B from the guess
+   *T, which comes back as the result. o NULL: mk_icp_defaults(). rep may be NULL. Returns the status, or -1 (T
+   untouched) for a bad argument (no tree or an empty one, n < 1, a coordinate or weight not finite, a guess not finite
+   or of scale not above 0, maxit < 1, rtol < 0 or NaN, trim outside [0, 1), maxd NaN or not above 0, unknown flags, or
+   MK_ICP_PLANE with MK_REG_SCALE), no memory, or a fit that failed. */
 static inline int mk_icp(const mk_bvh *B, const double *P, const double *w, long n, const mk_icp_opts *o, mk_sim *T, mk_icp_report *rep)
 {
     const mk_icp_opts d = mk_icp_defaults();
@@ -490,4 +496,5 @@ static inline int mk_icp(const mk_bvh *B, const double *P, const double *w, long
     if (rep) *rep = rp;
     return rp.status;
 }
+#undef MK_ICP_W_
 #endif

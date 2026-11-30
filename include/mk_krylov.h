@@ -134,7 +134,8 @@ static inline int mk_gm_zero_blk_(const double *x, long i0, long i1)
 
 /* GMRES(m) on A x = b for n unknowns: A and M callbacks with their contexts (M NULL: none), x the first guess in and the
    answer out, opt NULL for mk_gmres_defaults, work NULL or MK_GMRES_WORK(n, opt->restart) doubles, rep NULL or the
-   report. 0 converged, 1 not (maxit or a stall), -1 as above, with x as the last finished cycle left it on 1 and 0. */
+   report. The arrays b and x must be disjoint: every cycle reads b again after updating x.
+   0 converged, 1 not (maxit or a stall), -1 as above, with x as the last finished cycle left it on 1 and 0. */
 static inline int mk_gmres_op(int n, mk_op_fn *A, void *actx, mk_op_fn *M, void *mctx, const double *b, double *x, const mk_gmres_opts *opt,
                               double *work, mk_gmres_report *rep)
 {
@@ -185,7 +186,15 @@ static inline int mk_gmres_op(int n, mk_op_fn *A, void *actx, mk_op_fn *M, void 
     }
     double rn = NAN, betap = INFINITY;
     for (;;) {
-        const double beta = sqrt(mk_dot_(r, r, n));
+        double beta = sqrt(mk_dot_(r, r, n));
+#if defined(MK_MUTATE) && MK_MUTATE == 1067
+        if (0) { /* planted fault 1067: an underflowed norm taken as 0 */
+#else
+        if (beta == 0 || !isfinite(beta)) {
+#endif
+            beta = 0;
+            for (int i = 0; i < n; i++) beta = hypot(beta, r[i]);
+        }
         rn = beta;
         if (!isfinite(beta)) { ret = -1; break; }
         if (beta <= target) { ret = 0; break; }
@@ -469,11 +478,22 @@ static inline int mk_cheb_init(mk_cheb *C, const mk_csr *A, const mk_cheb_opts *
     memset(C, 0, sizeof *C);
     C->o = o ? *o : mk_cheb_defaults();
     if (!A || A->n < 0 || !mk_cheb_opts_ok_(&C->o)) return -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 1068
+    ; /* planted fault 1068: no check of A, its diagonal's inverse or the estimate */
+#else
+    for (int e = 0; e < A->rowptr[A->n]; e++) if (!isfinite(A->val[e])) return -1;
+#endif
     const size_t n = (size_t)A->n, b = sizeof(double) * (n ? n : 1);
     C->A = A, C->dinv = malloc(b), C->r = malloc(b), C->d = malloc(b), C->w = malloc(b);
     if (!C->dinv || !C->r || !C->d || !C->w) { mk_cheb_free(C); return -1; }
     MK_KR_FOR_(A->n, i0, i1, mk_ch_dinv_blk_(A, C->dinv, i0, i1));
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1068)
+    for (int i = 0; i < A->n; i++) if (!isfinite(C->dinv[i])) { mk_cheb_free(C); return -1; }
+#endif
     C->lmax = mk_cheb_lmax_(A, C->dinv, C->o.power_its, C->r, C->w);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1068)
+    if (!isfinite(C->lmax)) { mk_cheb_free(C); return -1; }
+#endif
     return 0;
 }
 /* deg steps (deg >= 1) of the smoother on A x = b from x = 0 (zero != 0; x's content is not read) or from x. 0, or -1 for

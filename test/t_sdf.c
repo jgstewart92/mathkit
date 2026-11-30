@@ -145,8 +145,65 @@ static void vox_cmp(const msh *m, double h, const double box[6], int flags, long
     mk_sdf_free(&g), mk_sdf_vox_free(&v);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void wide_tetrahedron(void)
+{
+    const double scales[] = {1, 1e120, 1e100, 1e200};
+    const int t[] = {0,1,2, 0,3,1, 0,2,3, 1,3,2};
+    int control = 0;
+    for (int i = 0; i < 4; i++) {
+        const double a = scales[i], v[] = {0,a,0, 0,0,a, 0,-a,0, a,0,0};
+        const double box[] = {0.25*a, 0.1*a, 0.2*a, 1.25*a, 0.1*a, 0.2*a};
+        mk_sdf g;
+        mk_sdf_vox vox;
+        const int rd = mk_sdf_mesh_box(v, 4, t, 4, a, box, 0, &g);
+        const int rv = mk_sdf_vox_box(v, 4, t, 4, a, box, 0, &vox);
+        const int sd = !rd && g.d[0] < 0, sv = !rv && vox.s[0];
+        const int od = !rd && g.d[1] > 0, ov = !rv && !vox.s[1];
+        const int ed = rd == -1 && !g.d && !g.n[0], ev = rv == -1 && !vox.s && !vox.n[0];
+        if (i % 2 == 0) control = sd && sv && od && ov;
+        else CHECK(control && ed && ev,
+                   "tetrahedron scales %g and %g: representable signs correct %d, large grid refusals %d %d, both empty %d",
+                   scales[i - 1], a, control, rd, rv, ed && ev);
+        mk_sdf_free(&g), mk_sdf_vox_free(&vox);
+    }
+}
+static void range_rows(void)
+{
+    float ds[2] = {1, INFINITY};
+    mk_sdf grid = {.n = {2, 1, 1}, .lo = {0, 0, 0}, .h = 1, .d = ds};
+    const double p[3] = {0, 0, 0}, p1[3] = {1, 0, 0}, pc[3] = {-1, 0, 0};
+    CHECK(mk_sdf_sample(&grid, p) == 1 && mk_sdf_sample(&grid, pc) == 1 && mk_sdf_sample(&grid, p1) == INFINITY,
+          "mk_sdf_sample beside an infinite node: 1 at the finite node and before it, inf at the infinite one (a corner of weight 0 left out, not 0 inf)");
+}
+static void edge_row(void)
+{
+    const double h = 0.1, oy = 1.234567e-4 * h, oz = 2.345678e-4 * h;
+    const double y1 = oy - 0.61 * oy, z1 = oz - 1.37 * oz, d = oy / 8;
+    /* The fifth face intersects the initial ray only, so the retry ray passes through the same two edges. */
+    const double v[] = {-1,-1,-1, -1,1,1, 1,-1,1, 1,1,-1,
+                        2,y1-d,z1-d, 2,y1+d,z1-d, 2,y1,z1+d};
+    const int t[] = {0,1,2, 0,3,1, 0,2,3, 1,3,2, 4,5,6};
+    for (int retry = 0; retry < 2; retry++) {
+        const double y = retry ? -0.61 * oy : -oy, z = retry ? -1.37 * oz : -oz;
+        const double box[] = {-1.5,y,z, 1.5,y,z};
+        mk_sdf g;
+        const int rc = mk_sdf_mesh_box(v, retry ? 7 : 4, t, retry ? 5 : 4, h, box, 0, &g);
+        int inside = 0;
+        if (!rc) for (int i = 6; i <= 24; i++) inside += at(&g, i, 0, 0) < 0;
+        CHECK(!rc && inside == 19 && g.reray == retry,
+              "tetrahedron %s ray through opposite edges: %d of 19 interior nodes signed inside, %ld retry",
+              retry ? "second" : "first", inside, g.reray);
+        mk_sdf_free(&g);
+    }
+}
 int main(void)
 {
+    edge_row();
     msh u = {0};
     icosphere(&u, 5);
     { /* the unit sphere (20480 faces) and a torus R 0.6 r 0.25 (65536 faces): the analytic distance, which the faces
@@ -527,5 +584,7 @@ int main(void)
         }
         CHECK(diff == 0, "a sphere of 36 faces about 2^48.5 h from 0: mk_sdf_vox_box is mk_sdf_mesh_box's d < 0 at all %ld nodes (%ld differ; %ld at -0)", n, diff, negz);
     }
+    range_rows();
+    wide_tetrahedron();
     return wrong;
 }

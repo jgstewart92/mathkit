@@ -184,6 +184,33 @@ static int run_prob(const prob *p, double rtol, double *y, mk_bdf_stats *st)
     return mk_bdf(p->f, p->jac, NULL, p->n, 0, y, p->t1, &o, st);
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void unit_f_(double t, const double *y, double *f, void *ctx) { (void)t, (void)y, (void)ctx; f[0] = 1; }
+static void unit_j_(double t, const double *y, double *j, void *ctx) { (void)t, (void)y, (void)ctx; j[0] = 0; }
+static void landing_rows(void)
+{
+    mk_bdf_opts o;
+    mk_bdf_defaults(&o);
+    o.h0 = o.hmax = 1, o.rtol = 1e-13, o.atol = 1e-13;
+    double y = 0;
+    mk_bdf_state s;
+    int r = mk_bdf_init(&s, unit_f_, unit_j_, NULL, 1, 0, &y, &o);
+    if (!r) r = mk_bdf_run(&s, 1 + 5e-13, &y);
+    CHECK(r == 0 && s.hlast <= o.hmax, "y' = 1 from 0 to 1 + 5e-13 with h0 = hmax = 1: %d, the last step %.17g, not past hmax", r, s.hlast);
+    mk_bdf_free(&s);
+    mk_bdf_defaults(&o);
+    o.h0 = 1, o.rtol = 1e-13, o.atol = 1e-13;
+    const double t1 = 1 + 5e-13;
+    y = 0;
+    r = mk_bdf_init(&s, unit_f_, unit_j_, NULL, 1, 0, &y, &o);
+    if (!r) r = mk_bdf_run(&s, t1, &y);
+    CHECK(r == 0 && fabs(y - t1) <= DBL_EPSILON && s.tc == 0, "y' = 1 from 0 to 1 + 5e-13 with h0 1: %d, y %.17g at t %.17g, within an ulp of t1 (the landing step not snapped to the last one)", r, y, s.t);
+    mk_bdf_free(&s);
+}
 int main(void)
 {
     mk_bdf_opts o;
@@ -684,5 +711,6 @@ int main(void)
         const int rb = mk_bdf(unit_f, unit_j, NULL, 1, 0, &yb, 0.5, &o, &sb);
         CHECK(ra == -1 && ya == 0 && sa.accepted == 0 && rb == 0 && fabs(yb - 0.5) < 1e-12, "y' = 1 from 0, atol 0: %d before any step (%ld), y %g; atol 1e-10: %d, y %.17g", ra, sa.accepted, ya, rb, yb);
     }
+    landing_rows();
     return wrong;
 }

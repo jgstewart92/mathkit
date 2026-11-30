@@ -344,17 +344,55 @@ static inline double mk_norm_quantile(double p)
     return q < 0 ? -x : x;
 }
 
+/* k = DBL_TRUE_MIN: Q(k/2, x/2) = (k/2) E1(x/2) to double precision. Keep k whole until the last product. */
+static inline double mk_chi2_tiny_q_(double x, double k)
+{
+    if (x <= 0) return 1;
+    if (x >= 2) return 0;
+    const double z = x * 0.5;
+    double term = 1, sum = 0;
+    for (int n = 1; n < 100; n++) {
+        term *= -z / n;
+        double v = term / n;
+        sum += v;
+        if (fabs(v) <= DBL_EPSILON * fabs(sum)) break;
+    }
+    return k * (0.5 * (-0.57721566490153286061 - log(x) + 0.69314718055994530942 - sum));
+}
 static inline double mk_chi2_cdf(double x, double k)
 {
     if (isnan(x) || isnan(k)) return NAN;
+    if (k > 0 && 0.5 * k == 0) return x <= 0 ? 0 : 1;
 #if defined(MK_MUTATE) && MK_MUTATE == 566
     return mk_gamma_p(0.5 * k, x < 0 ? 0 : x); /* planted fault: x not halved */
 #endif
     return mk_gamma_p(0.5 * k, x < 0 ? 0 : 0.5 * x);
 }
-static inline double mk_chi2_upper(double x, double k) { return isnan(x) ? (double)NAN : mk_gamma_q(0.5 * k, x < 0 ? 0 : 0.5 * x); }
-static inline double mk_chi2_quantile(double p, double k) { return 2 * mk_gamma_inv_(0.5 * k, p, 0); }
-static inline double mk_chi2_quantile_upper(double q, double k) { return 2 * mk_gamma_inv_(0.5 * k, q, 1); }
+static inline double mk_chi2_upper(double x, double k)
+{
+    if (isnan(x)) return NAN;
+#if defined(MK_MUTATE) && MK_MUTATE == 1051
+    ; /* planted fault 1051: k / 2 rounded to 0 passed on */
+#else
+    if (k > 0 && 0.5 * k == 0) return mk_chi2_tiny_q_(x, k);
+#endif
+    return mk_gamma_q(0.5 * k, x < 0 ? 0 : 0.5 * x);
+}
+static inline double mk_chi2_quantile(double p, double k)
+{
+    if (k > 0 && 0.5 * k == 0) return p >= 0 && p <= 1 ? (p == 1 ? (double)INFINITY : 0) : (double)NAN;
+    return 2 * mk_gamma_inv_(0.5 * k, p, 0);
+}
+static inline double mk_chi2_quantile_upper(double q, double k)
+{
+    if (k > 0 && 0.5 * k == 0) {
+        if (!(q >= 0 && q <= 1)) return NAN;
+        if (q == 0) return INFINITY;
+        if (q > 1024 * k) return 0;
+        return 2 * mk_gamma_inv_(DBL_MIN, (q / k) * (2 * DBL_MIN), 1);
+    }
+    return 2 * mk_gamma_inv_(0.5 * k, q, 1);
+}
 
 /* log B(a, b) without the cancellation of three large log Gammas: Stirling's form for the large ones */
 static inline double mk_lbeta_(double a, double b)

@@ -58,6 +58,25 @@ static double ratio(const double *X, const long double *R, int n, ptrdiff_t s)
 static int inverse_of(int t) { return t == MK_DCT_II ? MK_DCT_III : t == MK_DCT_III ? MK_DCT_II : t == MK_DST_II ? MK_DST_III : t == MK_DST_III ? MK_DST_II : t; }
 static double factor(int t, int n) { return t == MK_DCT_I ? 2.0 * (n - 1) : t == MK_DST_I ? 2.0 * (n + 1) : 2.0 * n; }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    mk_dct p;
+    int rc = mk_dct_plan(&p, MK_DCT_II, 1);
+    double x = 0x1p1023;
+    double complex *dw = rc ? NULL : malloc(mk_dct_work(&p) * sizeof *dw);
+    if (!rc && dw) rc = mk_dct_pair(&p, &x, NULL, 1, 0.25, dw);
+    CHECK(!rc && dw && x == 0x1p1022, "DCT-II of one value 2^1023, scale 1/4: %a (2^1022: the sum past the range before its scale)", x);
+    free(dw);
+    mk_dct_free(&p);
+    double lines[4] = {0x1p1023, 0x1p1023, 1, 1};
+    rc = mk_dct_grid(MK_DCT_II, lines, 2, 2, 1, 0, 1);
+    CHECK(!rc && lines[2] == 4 && lines[3] == 0, "DCT-II grid, a line past the range beside the line (1, 1): that line (%.17g, %.17g), (4, 0), not NaN", lines[2], lines[3]);
+}
 int main(void)
 {
     static const int big[] = {161, 255, 256, 257, 509, 1000, 1021, 1031, 1080, 2042, 2161, 4093, 4096};
@@ -223,5 +242,6 @@ int main(void)
         CHECK(r1 == 0 && r2 == 0 && worst <= 1 && zmax == 0, "DCT-II grid of two lines, {1e-20, 0, 0, 0} beside {1, 2, 3, 4}: %.3g of its own bound; a zero line beside it %.3g (want 0)", worst, zmax);
     }
     free(x), free(Ra), free(work);
+    range_rows();
     return wrong;
 }

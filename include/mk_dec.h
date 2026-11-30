@@ -344,7 +344,11 @@ static inline int mk_dec_cells_(const mk_dec_ *c, const mk_dv3_ *d, int lo[3], i
 {
     const double mn[3] = {mk_dec_lo_(d[0].x, mk_dec_lo_(d[1].x, d[2].x)), mk_dec_lo_(d[0].y, mk_dec_lo_(d[1].y, d[2].y)), mk_dec_lo_(d[0].z, mk_dec_lo_(d[1].z, d[2].z))};
     const double mx[3] = {mk_dec_hi_(d[0].x, mk_dec_hi_(d[1].x, d[2].x)), mk_dec_hi_(d[0].y, mk_dec_hi_(d[1].y, d[2].y)), mk_dec_hi_(d[0].z, mk_dec_hi_(d[1].z, d[2].z))};
-    for (int k = 0; k < 3; k++) lo[k] = (int)floor((mn[k] - c->glo[k]) / c->gs), hi[k] = (int)floor((mx[k] - c->glo[k]) / c->gs);
+    for (int k = 0; k < 3; k++) {
+        const double l = floor((mn[k] - c->glo[k]) / c->gs), h = floor((mx[k] - c->glo[k]) / c->gs);
+        if (!(l >= -0x1p30 && h < 0x1p30) || h - l + 1 > MK_DEC_BIG) return 1;
+        lo[k] = (int)l, hi[k] = (int)h;
+    }
 #if defined(MK_MUTATE) && MK_MUTATE == 227
     return 0; /* 227: every triangle entered in every cell of its box */
 #endif

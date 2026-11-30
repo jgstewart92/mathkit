@@ -254,6 +254,36 @@ static mesh crumpled(int n, double amp)
     }
     return m;
 }
+static void tiny_held_step(void)
+{
+    mesh m = {0}, hold = {0};
+    cube(&m, 0, 0, 0, 1e-163, 1), cube(&hold, -0.25, -0.5, -0.5, 1, 1);
+    double original[24]; /* cube with one square per face: eight welded vertices */
+    memcpy(original, m.V, sizeof original);
+    mk_sepvol_report r, zero;
+    memset(&r, 0xa5, sizeof r), memset(&zero, 0, sizeof zero);
+    const int rc = mk_sepvol(m.V, m.nv, m.T, m.nt, hold.V, hold.nv, hold.T, hold.nt, 0, 1e-163, 0, 1, &r);
+    int finite = 0;
+    for (int i = 0; i < 3 * m.nv; i++) finite += !!isfinite(m.V[i]);
+    const int restored = !memcmp(original, m.V, sizeof original), cleared = !memcmp(&r, &zero, sizeof r);
+    CHECK(rc == -1 && restored && cleared,
+          "held-mode smoothing of a 1e-163 cube: rc %d, %d of %d coordinates finite, input preserved %d, report cleared %d",
+          rc, finite, 3 * m.nv, restored, cleared);
+    free(m.V), free(m.T), free(hold.V), free(hold.T);
+}
+static void large_held_radius(void)
+{
+    mesh m = {0}, hold = {0};
+    cube(&m, 2, 2, 2, 1, 1), cube(&hold, 0, 0, 0, 1, 1);
+    double original[24];
+    memcpy(original, m.V, sizeof original);
+    mk_sepvol_report r, zero;
+    memset(&r, 0xa5, sizeof r), memset(&zero, 0, sizeof zero);
+    const int rc = mk_sepvol(m.V, m.nv, m.T, m.nt, hold.V, hold.nv, hold.T, hold.nt, 0, 1e154, 0, 1, &r);
+    CHECK(rc == -1 && !memcmp(original, m.V, sizeof original) && !memcmp(&r, &zero, sizeof r),
+          "held-mode step 1e154 with unrepresentable squared search radius: status %d, input and report checked", rc);
+    free(m.V), free(m.T), free(hold.V), free(hold.T);
+}
 /* a box bar th x len x wd (x, y, z), turned tilt about y, centred on the cube's +x face at y = z = 5 mm, its lowest
    corner depth into it */
 static mesh barn(double th, double len, double wd, double tilt, double depth, int n) /* n x n a face */
@@ -426,8 +456,18 @@ static void writepair(const char *name, const mesh *a, const mesh *b)
     free(pr.V), free(pr.T);
 }
 
+static void thin_part(void)
+{
+    mesh m = box((double[3]){0,0,0}, (double[3]){1e-3,1e-3,2e-5}, 1);
+    mk_sepvol_report r;
+    const int rc = mk_sepvol(m.V, m.nv, m.T, m.nt, NULL, 0, NULL, 0, 5e-5, 2.5e-4, 0, 1, &r);
+    CHECK(rc == 0 && r.moved == 0 && r.vol1 > 0 && r.vol1 == r.vol0,
+          "one thin part: %ld vertices moved, signed volume %.6g -> %.6g", r.moved, r.vol0, r.vol1);
+    free(m.V), free(m.T);
+}
 int main(int argc, char **argv)
 {
+    thin_part();
     odir = argc > 1 ? argv[1] : NULL;
     const double gap = 5e-5, step = 2.5e-4; /* metres: 0.05 mm (the gap meshcheck's probe needs), 0.25 mm */
     const int rings = 3, rounds = 30;
@@ -1224,5 +1264,7 @@ int main(int argc, char **argv)
         CHECK(mk_sepvol(V, 3, T, 1, NULL, 0, NULL, 0, gap, step, 3, 5, NULL) == 0, "one lone triangle, no report: 0, nothing to move");
     }
     free(tb.V), free(tb.T), free(tb0), free(tbT0), free(A.V), free(A.T), free(Bm.V), free(Bm.T), free(A0), free(B0), free(AT0), free(C.V), free(C.T), free(C0);
+    tiny_held_step();
+    large_held_radius();
     return wrong;
 }

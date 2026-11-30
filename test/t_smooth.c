@@ -47,6 +47,29 @@ static double t_median(const double *x, long n, long i, int w, int edge, double 
     return isfinite(m) ? m : 0.5 * a + 0.5 * b;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void work_rows(void)
+{
+    mk_sg sg;
+    mk_gauss gg;
+    double input[17], a[17], b[17];
+    for (int k = 0; k < 17; k++) input[k] = k * k + 1;
+    int ok = !mk_sg_plan(&sg, 5, 2, 0, 1, MK_SM_REFLECT) && !mk_gauss_plan(&gg, 1, 3, MK_SM_REFLECT);
+    const long ns = mk_sg_work(&sg, 17), ng = mk_gauss_work(&gg, 17);
+    double *ws = malloc(((size_t)ns + 2) * sizeof *ws), *wg = malloc(((size_t)ng + 2) * sizeof *wg);
+    if (ws && wg && ok) {
+        ws[0] = ws[ns + 1] = wg[0] = wg[ng + 1] = 123456;
+        ok &= !mk_sg_apply(&sg, input, 1, a, 1, 17, ws + 1) && !mk_sg_apply(&sg, input, 1, b, 1, 17, NULL) && !memcmp(a, b, sizeof a);
+        ok &= !mk_gauss_apply(&gg, input, 1, a, 1, 17, wg + 1) && !mk_gauss_apply(&gg, input, 1, b, 1, 17, NULL) && !memcmp(a, b, sizeof a);
+        ok &= ws[0] == 123456 && ws[ns + 1] == 123456 && wg[0] == 123456 && wg[ng + 1] == 123456;
+    } else ok = 0;
+    CHECK(ok, "Savitzky-Golay and Gaussian on the caller's work of exactly the size mk_sg_work and mk_gauss_work give: the same bits as their own, nothing written past it");
+    free(ws), free(wg), mk_sg_free(&sg), mk_gauss_free(&gg);
+}
 int main(void)
 {
     /* ---------------- Savitzky-Golay weights against the exact ones */
@@ -411,5 +434,6 @@ int main(void)
         CHECK(ab && o[0] == 7, "mk_gauss_apply: NULL x, y or plan, n 0: -1, y untouched");
         mk_gauss_free(&g);
     }
+    work_rows();
     return wrong;
 }

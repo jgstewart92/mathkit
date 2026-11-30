@@ -39,8 +39,8 @@
    for its gain), and the limits given at each call.
 
    Order of operations: each call computes its expressions in the order written here, which later versions keep, and a
-   design does all its arithmetic before any branch (its checks use &, after it), so that inlined beside other code it
-   reads to the compiler as that arithmetic written in place. Built with -ffp-contract=off and without -ffast-math, the
+   design checks its coefficients after their arithmetic (using &); the equal-pole designs first select their order.
+   Built with -ffp-contract=off and without -ffast-math, the
    kit's flags, under which every accuracy below holds, a call's bits are those of its expressions in any program. Under
    -ffast-math or FMA contraction a compiler rewrites an expression where it is inlined, not always the same way in two
    places, so there the bits belong to the caller's build, which checks them itself; nor are the refusals of non-finite
@@ -52,7 +52,8 @@
    fs / 1000. Past 0.45 fs two more terms count: the highpass's eps / (1 + cos w0) for its 1 + cos w0, the lowpass's
    term mirrored (about 2 eps / (pi - w0)^2), and in every design w0's own rounding, which moves sin w0 and tan(w0 / 2)
    by about eps / (pi - w0) relative (the highpass 335 times the bound above at 0.4995 fs, the bandpass 474 times at
-   0.499995 fs); below 0.4995 fs every response is within 1e-11 relative. A low shelf that cuts deeply loses more (its
+   0.499995 fs). For 0.45 fs < f < 0.4995 fs the near-Nyquist test uses the larger of 1e-11 relative and the
+   condition-scaled bound above. A low shelf that cuts deeply loses more (its
    terms cancel to about 2A): a cut to 60 dB is within the bound, one of 240 dB 6 times past it. A section's run
    within 4 eps (1 + G) (1 + max |y|) of the difference equation in long double, G the sum of |g| over the impulse
    response g of 1 / A(z) (0.064 of it the worst found); G grows as the poles near z = 1: 3.6e4 for a shelf at
@@ -122,7 +123,7 @@ static inline int mk_bq_set(mk_biquad *q, double b0, double b1, double b2, doubl
     return mk_bq_store_(q, &r, mk_dsp_fin_(b0) & mk_dsp_fin_(b1) & mk_dsp_fin_(b2) & mk_dsp_fin_(a0) & mk_dsp_fin_(a1) & mk_dsp_fin_(a2) & (a0 != 0));
 }
 
-/* lowpass 1 / (s^2 + s/Q + 1) at f */
+/* lowpass 1 / (s^2 + s/Q + 1) at f; -1 if the numerator rounds to zero */
 static inline int mk_bq_lowpass(mk_biquad *q, double fs, double f, double Q)
 {
 #if defined(MK_MUTATE) && MK_MUTATE == 822
@@ -132,10 +133,14 @@ static inline int mk_bq_lowpass(mk_biquad *q, double fs, double f, double Q)
 #endif
     mk_biquad r;
     r.b0 = r.b2 = (1 - c) / 2 / a0; r.b1 = (1 - c) / a0; r.a1 = -2 * c / a0; r.a2 = (1 - al) / a0; r.z1 = r.z2 = 0;
-    return mk_bq_store_(q, &r, mk_dsp_ok_(fs, f) & mk_dsp_pos_(Q));
+#if defined(MK_MUTATE) && MK_MUTATE == 1135
+    return mk_bq_store_(q, &r, mk_dsp_ok_(fs, f) & mk_dsp_pos_(Q)); /* planted fault: accept a silent lowpass */
+#else
+    return mk_bq_store_(q, &r, mk_dsp_ok_(fs, f) & mk_dsp_pos_(Q) & (r.b1 != 0));
+#endif
 }
 
-/* highpass s^2 / (s^2 + s/Q + 1) at f */
+/* highpass s^2 / (s^2 + s/Q + 1) at f; -1 if the numerator rounds to zero */
 static inline int mk_bq_highpass(mk_biquad *q, double fs, double f, double Q)
 {
     double w = 2 * MK_DSP_PI * f / fs, al = sin(w) / (2 * Q), c = cos(w), a0 = 1 + al;
@@ -145,7 +150,11 @@ static inline int mk_bq_highpass(mk_biquad *q, double fs, double f, double Q)
 #else
     r.b0 = r.b2 = (1 + c) / 2 / a0; r.b1 = -(1 + c) / a0; r.a1 = -2 * c / a0; r.a2 = (1 - al) / a0; r.z1 = r.z2 = 0;
 #endif
-    return mk_bq_store_(q, &r, mk_dsp_ok_(fs, f) & mk_dsp_pos_(Q));
+#if defined(MK_MUTATE) && MK_MUTATE == 1136
+    return mk_bq_store_(q, &r, mk_dsp_ok_(fs, f) & mk_dsp_pos_(Q)); /* planted fault: accept a silent highpass */
+#else
+    return mk_bq_store_(q, &r, mk_dsp_ok_(fs, f) & mk_dsp_pos_(Q) & (r.b1 != 0));
+#endif
 }
 
 /* bandpass (s/Q) / (s^2 + s/Q + 1) at f: 0 dB and no phase at f */
@@ -269,7 +278,13 @@ static inline double mk_onepole_a(double fs, double fc)
 #if defined(MK_MUTATE) && MK_MUTATE == 831
     return 1 - exp(-MK_DSP_PI * fc / fs); /* planted fault: the corner at 2 fc */
 #else
-    return 1 - exp(-2 * MK_DSP_PI * fc / fs);
+    double exponent = -2 * MK_DSP_PI * fc / fs;
+#if defined(MK_MUTATE) && MK_MUTATE == 1053
+    ; /* planted fault 1053: the product past the range kept */
+#else
+    if (!isfinite(exponent)) exponent = -2 * MK_DSP_PI * (fc / fs);
+#endif
+    return 1 - exp(exponent);
 #endif
 }
 /* the rms of unit white noise through two one-poles of coefficient a; NaN for a outside (0, 2), where |1 - a| < 1 */
@@ -278,7 +293,14 @@ static inline double mk_twopole_rms(double a)
     if (!(a > 0 && a < 2)) return (double)NAN;
     double b = 1 - a;
 #if !(defined(MK_MUTATE) && MK_MUTATE == 847) /* planted fault 847: 1 - b^2 left to cancel at both ends */
-    if (a > 1 || a < 0x1p-53) return sqrt(a * (1 + b * b) / pow(2 - a, 3)); /* the same value, 1 - b^2 = a (2 - a) */
+    if (a > 1 || a < 0x1p-53) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1054
+        ; /* planted fault 1054: a under the range in the radicand */
+#else
+        if (a < 0x1p-1020) return sqrt(a) * sqrt((1 + b * b) / pow(2 - a, 3));
+#endif
+        return sqrt(a * (1 + b * b) / pow(2 - a, 3)); /* the same value, 1 - b^2 = a (2 - a) */
+    }
 #endif
 #if defined(MK_MUTATE) && MK_MUTATE == 832
     return a * a * sqrt((1 + b * b) / pow(1 - b * b, 2)); /* planted fault: one pole's power */
@@ -344,6 +366,11 @@ static inline double mk_delay_read(const mk_delay *d, double n)
     if (!(n >= 2 && n <= (double)d->mask)) return (double)NAN;
     double p = (double)d->w - n, fl = floor(p), f = p - fl;
     long i = (long)fl;
+#if defined(MK_MUTATE) && MK_MUTATE == 1052
+    ; /* planted fault 1052: a whole delay interpolated */
+#else
+    if (f == 0) return d->b[i & d->mask];
+#endif
 #if defined(MK_MUTATE) && MK_MUTATE == 836
     double a = d->b[i & d->mask], b = d->b[i & d->mask], c = d->b[(i + 1) & d->mask], e = d->b[(i + 2) & d->mask]; /* planted fault: a read at i, not i - 1 */
 #else

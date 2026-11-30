@@ -98,7 +98,7 @@ redneg() { # control number, sed expression, a string the change must leave, the
 	fi
 }
 redneg 15 's/return op == 1 ? mk_fmin(a, b) : mk_fmax(a, b);/return op == 1 ? mk_fmax(a, b) : mk_fmin(a, b);/' 'return op == 1 ? mk_fmax(a, b) : mk_fmin(a, b);' "max, min and maxabs the tree" "max and min swapped"
-redneg 16 's/a->n += 1, a->mean += d \/ a->n, a->m2 += d \* (xv - a->mean);/a->n += 1, a->mean += d \/ a->n;/' 'a->n += 1, a->mean += d / a->n;' "mean and variance of 100,003 values" "m2 not updated"
+redneg 16 's/a->m2 += d \* (xv - a->mean);/a->m2 += 0.0;/' 'a->m2 += 0.0;' "mean and variance of 100,003 values" "m2 not updated"
 redneg 17 's/    if (a != a || b != b) return a + b;/    (void)0;/' '    (void)0;' "a NaN gives NaN in the sum, max" "a NaN not winning"
 # 18. the thread rows of t_poisson and t_dct (the same bytes at 1, 2 and 12 threads), built with -fopenmp, against copies
 # whose runs of lines follow the thread count, each run one pair or line short when there is more than one

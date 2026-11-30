@@ -26,6 +26,14 @@ static void seen(tc *c, const double *x)
     }
 }
 typedef double (*fgf)(const double *, double *, void *);
+static double narrow_bowl(const double *x, double *g, void *ctx)
+{
+    (void)ctx;
+    const double dx = (x[0] - 1) - 0x1p-53;
+    const double f = hypot(dx, 0x1p-70);
+    g[0] = dx / f;
+    return f;
+}
 static double rosen_fg(const double *x, double *g, void *cv)
 {
     tc *c = cv;
@@ -192,6 +200,13 @@ static double fg_quartic4(const double *x, double *g, void *c)
     return (double)(q * q);
 }
 static double fg_nan(const double *x, double *g, void *c) { seen(c, x); g[0] = NAN, g[1] = 0; return 1; }
+static double boundary_kink(const double *x, double *g, void *c)
+{
+    (void)c;
+    const double d = x[0] - 0.75;
+    g[0] = x[0] == 1 ? NAN : 2 * d + (x[0] > 1);
+    return d * d + fmax(0, x[0] - 1);
+}
 static double C1000[1000], W1000[1000];
 static double fg_sep(const double *x, double *g, void *c) /* separable: the minimum in a box is clamp(c) exactly */
 {
@@ -746,6 +761,12 @@ int main(void)
         mk_lbfgs_opts q = {0};
         mk_lbfgsb(fg_nan, &c2, 2, y, lo, hi, &q);
         CHECK(q.status == -1 && q.evals == 1 && q.iters_used == 0 && c2.calls == 1, "mk_lbfgsb, a NaN gradient at the start: status -1 after the one call (%ld)", c2.calls);
+        double bx = 0;
+        const double bl = 0, bh = 1;
+        mk_lbfgs_opts bo = {0};
+        const double bf = mk_lbfgsb(boundary_kink, NULL, 1, &bx, &bl, &bh, &bo);
+        CHECK(bo.status == 0 && fabs(bx - 0.75) < 1e-12 && bf < 1e-24,
+              "mk_lbfgsb with a NaN trial slope at the bound: reaches the interior minimum at 0.75, x %.17g, f %.3g, status %d", bx, bf, bo.status);
         static double z[1000], l1[1000], h1[1000];
         int nb = 0;
         for (int i = 0; i < 1000; i++) C1000[i] = 2 * t_rand(), W1000[i] = 0.5 + 0.5 * (t_rand() + 1), l1[i] = -1, h1[i] = 1, z[i] = 0, nb += fabs(C1000[i]) > 1;
@@ -841,6 +862,19 @@ int main(void)
         long e1, e2;
         const double v1 = mk_nm(unb_f, &c1, 2, p1, st, 4000, 1e-12, &e1), v2 = mk_nm_box(unb_f, &c2, 2, p2, st, lo, hi, 4000, 1e-12, &e2);
         CHECK(!memcmp(&v1, &v2, sizeof v1) && e1 == e2 && !memcmp(p1, p2, sizeof p1), "mk_nm_box with infinite bounds on exp(-x0) - x1 (unbounded below; the simplex overflows to NaN): mk_nm's bytes (%ld calls)", e1);
+    }
+    {
+        const double x = 0, d = 1, lo = 0, hi = 4;
+        double g, xn, gn, fn;
+        const double f = narrow_bowl(&x, &g, NULL);
+        long ev = 0;
+        int rc = mk_lbb_search_(narrow_bowl, NULL, 1, &x, f, g, &d, 2, hi, &lo, &hi, &xn, &gn, &fn, &ev);
+        double xp = x;
+        mk_lbfgs_opts o = {.iters = 1};
+        const double fp = mk_lbfgsb(narrow_bowl, NULL, 1, &xp, &lo, &hi, &o);
+        CHECK(rc == 1 && xn > lo && xn < hi && fn <= f + 1e-4 * xn * g && fabs(gn) > -0.9 * g &&
+              xp > lo && xp < hi && fp <= f + 1e-4 * xp * g,
+              "bounded line search with no representable Wolfe step: sufficient decrease only, rc %d (1), slope %.17g, accepted x %.17g", rc, gn, xp);
     }
     { /* the line search's step doubling past the largest double with no bound ahead: a held coordinate stays put */
         const double l[2] = {-INFINITY, 0.5}, h[2] = {INFINITY, 1}, x[2] = {0, 0.5}, d[2] = {1, 0};

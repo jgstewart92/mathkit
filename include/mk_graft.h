@@ -38,6 +38,7 @@
 #ifndef MK_GRAFT_H
 #define MK_GRAFT_H
 #include "mk_geom.h"
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -125,7 +126,8 @@ static inline size_t mk_gmap_slot_(const mk_gmap_ *m, uint64_t key)
 #endif
 /* The field F's surface by marching tetrahedra: nodes lo + h (i, j, k), index (k n1 + j) n0 + i (mk_sdf's layout),
    negative inside. Out: out->V, out->T malloc'd (closed and outward inside the box; keep NULL). Returns 0, or -1 for a
-   size under 2, more nodes than fit, h not positive and finite, a non-finite lo or far corner lo + (n - 1) h, or no
+   size under 2, more nodes than fit, h not positive and finite, a non-finite lo or far corner lo + (n - 1) h,
+   insufficient coordinate resolution for the snapped edge fractions, or no
    memory (out then empty). A NaN node counts as outside. */
 static inline int mk_mtet(const float *F, const int n[3], const double lo[3], double h, mk_gmesh *out)
 {
@@ -137,6 +139,12 @@ static inline int mk_mtet(const float *F, const int n[3], const double lo[3], do
     if (!F || n[0] < 2 || n[1] < 2 || n[2] < 2 || !(h > 0) || !isfinite(h) || !isfinite(lo[0]) || !isfinite(lo[1]) || !isfinite(lo[2])) return -1;
 #endif
     if ((size_t)n[0] > (size_t)INT_MAX / (size_t)n[1] / (size_t)n[2] || (size_t)n[0] * n[1] * n[2] > SIZE_MAX / 64) return -1;
+    for (int a = 0; a < 3; a++)
+#if defined(MK_MUTATE) && (MK_MUTATE == 1063 || MK_MUTATE == 231)
+        ; /* planted fault 1063: an unresolved fraction of h taken (231 too: a far corner past DBL_MAX fails this first) */
+#else
+        if (lo[a] + 0.1 * h == lo[a] || lo[a] + (n[a] - 1) * h - 0.1 * h == lo[a] + (n[a] - 1) * h) return -1;
+#endif
 #if !(defined(MK_MUTATE) && MK_MUTATE == 231) /* 231: the far corner not looked at */
     for (int a = 0; a < 3; a++)
         if (!isfinite(lo[a] + (n[a] - 1) * h)) return -1; /* the far corner: every vertex lies between lo and it */
@@ -556,6 +564,36 @@ static inline int mk_graft_find_(int *pr, int x)
     while (pr[x] != x) x = pr[x] = pr[pr[x]];
     return x;
 }
+typedef struct { double world, local6, abs6, area[3], absarea[3]; long faces; } mk_graft_volume_;
+static inline void mk_graft_add_volume_(mk_graft_volume_ *v, const double *a, const double *b, const double *c, const double *origin)
+{
+    v->world += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+    double det = 0, absdet = 0;
+    for (int i = 0; i < 3; i++) {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        const double p = (b[j] - a[j]) * (c[k] - a[k]), q = (b[k] - a[k]) * (c[j] - a[j]);
+        const double area = p - q, terms = fabs(p) + fabs(q), x = a[i] - origin[i];
+        det += x * area, absdet += fabs(x) * terms;
+        v->area[i] += area, v->absarea[i] += terms;
+    }
+    v->local6 += det, v->abs6 += absdet, v->faces++;
+}
+static inline double mk_graft_volume_value_(const mk_graft_volume_ *v)
+{
+    /* Each term has at most ten rounded operations and one accumulation per face.
+       Allow their roundoff on the sums of absolute products, preserving ordinary bits. */
+    const double tol = (v->faces + 10.0) * DBL_EPSILON;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1130) /* change the origin on an open surface */
+    for (int i = 0; i < 3; i++)
+        if (fabs(v->area[i]) > tol * v->absarea[i]) return v->world; /* open: the volume depends on the origin */
+#endif
+    const double local = v->local6 / 6;
+#if defined(MK_MUTATE) && MK_MUTATE == 1129
+    return local; /* ordinary rounding discarded */
+#else
+    return isfinite(local) && (!isfinite(v->world) || fabs(v->world - local) > tol * (v->abs6 / 6)) ? local : v->world;
+#endif
+}
 /* The patch's inside near its rim follows the rim's move (with the rim moved alone, an inside vertex 10 um from a rim
    moved 0.2 mm onto S's ends past it, and its triangle folds through S's rim triangles). V: the patch (nv vertices,
    T nt triangles, rim[] 1 on its rim, D[3 p] the rim's moves, nx[p], pv[p] its rim neighbours, -1 or -2 when none or
@@ -677,20 +715,28 @@ static inline int mk_graft_stitch(const mk_graft *g, const double *PV, int pnv, 
     mk_graft_de_ *ed = NULL;
     int *startS = NULL, *nextS = NULL, *pe = NULL, *weld = NULL, *newid = NULL, *OT = NULL, *pr = NULL, *fin = NULL, *rt = NULL, *sl = NULL, *so = NULL, *slen = NULL;
     int *smet = NULL, *startP = NULL, *lv = NULL, *ltl = NULL, *lpre = NULL, *lst = NULL;
-    double *pt = NULL, (*ins)[3] = NULL, *OV = NULL, *pv = NULL, *pq = NULL, *pd = NULL, *lw = NULL;
+    double *pt = NULL, (*ins)[3] = NULL, *OV = NULL, *pq = NULL, *pd = NULL, *lw = NULL;
+    mk_graft_volume_ *volumes = NULL;
     unsigned char *dead = NULL, *usep = NULL, *usef = NULL, *lkeep = NULL, *pseen = NULL, *mark = NULL;
     mk_bvh OB = {0};
     int *NT = NULL, *buf = NULL; /* the new triangles; a box query's triangles */
     double emean = 0; /* S's mean edge: the zero-area scale (meshcheck's 1e-12 m^2 is 1e-6 of a 1 mm edge squared) */
     {
-        double v = 0, es = 0;
+        double es = 0;
+        mk_graft_volume_ volume = {0};
+        const double *origin = g->V + 3 * (size_t)g->T[0];
         for (int t = 0; t < g->nt; t++) {
             const double *a = g->V + 3 * (size_t)g->T[3 * (size_t)t], *b = g->V + 3 * (size_t)g->T[3 * (size_t)t + 1], *c = g->V + 3 * (size_t)g->T[3 * (size_t)t + 2];
-            v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+            mk_graft_add_volume_(&volume, a, b, c, origin);
             es += sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])) + sqrt((b[0] - c[0]) * (b[0] - c[0]) + (b[1] - c[1]) * (b[1] - c[1]) + (b[2] - c[2]) * (b[2] - c[2])) +
                   sqrt((c[0] - a[0]) * (c[0] - a[0]) + (c[1] - a[1]) * (c[1] - a[1]) + (c[2] - a[2]) * (c[2] - a[2]));
         }
-        R.vol0 = v, emean = es / (3.0 * g->nt);
+#if defined(MK_MUTATE) && MK_MUTATE == 1125
+        R.vol0 = volume.world; /* source volume about the world origin */
+#else
+        R.vol0 = mk_graft_volume_value_(&volume);
+#endif
+        emean = es / (3.0 * g->nt);
     }
     if (mk_graft_clip_(g->V, g->nv, g->T, g->nt, g->psi, 1, NULL, &CS)) MK_GR_FAIL_(MK_GRAFT_E_MEM);
     /* the patch with its rim edges: a directed edge without its reverse; a triangle with two rim edges split at its
@@ -1024,36 +1070,53 @@ static inline int mk_graft_stitch(const mk_graft *g, const double *PV, int pnv, 
 #endif
         MK_GR_EMIT_(MK_GR_QID_(CP.T[3 * (size_t)t]), MK_GR_QID_(CP.T[3 * (size_t)t + 1]), MK_GR_QID_(CP.T[3 * (size_t)t + 2]));
     }
-    pr = malloc((size_t)no * sizeof *pr), pv = calloc((size_t)no, sizeof *pv);
-    if (!pr || !pv) MK_GR_FAIL_(MK_GRAFT_E_MEM);
-    for (int i = 0; i < no; i++) pr[i] = i;
+    pr = malloc((size_t)no * sizeof *pr), fin = malloc((size_t)no * sizeof *fin);
+    if (!pr || !fin) MK_GR_FAIL_(MK_GRAFT_E_MEM);
+    for (int i = 0; i < no; i++) pr[i] = i, fin[i] = -1;
     for (long t = 0; t < nto; t++) {
         pr[mk_graft_find_(pr, OT[3 * t + 1])] = mk_graft_find_(pr, OT[3 * t]);
         pr[mk_graft_find_(pr, OT[3 * t + 2])] = mk_graft_find_(pr, OT[3 * t]);
     }
+    int ncomp = 0;
     for (long t = 0; t < nto; t++) {
-        const double *a = OV + 3 * (size_t)OT[3 * t], *b = OV + 3 * (size_t)OT[3 * t + 1], *c = OV + 3 * (size_t)OT[3 * t + 2];
-        pv[mk_graft_find_(pr, OT[3 * t])] += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+        const int root = mk_graft_find_(pr, OT[3 * t]);
+        if (fin[root] < 0) fin[root] = ncomp++;
     }
+    volumes = calloc((size_t)ncomp, sizeof *volumes);
+    if (ncomp && !volumes) MK_GR_FAIL_(MK_GRAFT_E_MEM);
+    for (long t = 0; t < nto; t++) {
+        const int root = mk_graft_find_(pr, OT[3 * t]);
+        const int *tri = OT + 3 * t;
+        mk_graft_add_volume_(&volumes[fin[root]], OV + 3 * (size_t)tri[0], OV + 3 * (size_t)tri[1], OV + 3 * (size_t)tri[2], OV + 3 * (size_t)root);
+    }
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1126) /* component volume about the world origin */
+    for (int j = 0; j < ncomp; j++) volumes[j].world = mk_graft_volume_value_(&volumes[j]);
+#endif
     /* the piece of most volume whatever its sign (with the most positive, a result come out inverted or broken, its
        volume negative, would lose to a closed speck and pass); a piece wound against S is counted, and 2 returned when
        the kept one is */
     int big = -1;
     const double sg = R.vol0 < 0 ? -1 : 1;
-    for (int i = 0; i < no; i++)
-        if (pr[i] == i && pv[i] != 0) {
-            R.pieces++, R.inverted += sg * pv[i] < 0, R.inverted_vol += sg * pv[i] < 0 ? pv[i] : 0;
+    double biggest = 0;
+    for (int i = 0; i < no; i++) {
+        if (fin[i] < 0) continue;
+        const double v = volumes[fin[i]].world;
+        if (v == 0) continue;
+        R.pieces++, R.inverted += sg * v < 0, R.inverted_vol += sg * v < 0 ? v : 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 203
-            if (big < 0 || pv[i] > pv[big]) big = i; /* 203: the most positive volume */
+        if (big < 0 || v > biggest) big = i, biggest = v; /* 203: the most positive volume */
 #else
-            if (big < 0 || fabs(pv[i]) > fabs(pv[big])) big = i;
+        if (big < 0 || fabs(v) > fabs(biggest)) big = i, biggest = v;
 #endif
-        }
-    for (int i = 0; i < no; i++)
-        if (pr[i] == i && pv[i] != 0 && i != big) R.dropped_vol += pv[i], R.dropped_abs += fabs(pv[i]), R.ndropped++;
+    }
+    for (int i = 0; i < no; i++) {
+        if (fin[i] < 0 || i == big) continue;
+        const double v = volumes[fin[i]].world;
+        if (v != 0) R.dropped_vol += v, R.dropped_abs += fabs(v), R.ndropped++;
+    }
     if (big < 0) MK_GR_FAIL_(MK_GRAFT_E_EMPTY);
-    fin = malloc((size_t)no * sizeof *fin), usef = calloc((size_t)no + 1, 1);
-    if (!fin || !usef) MK_GR_FAIL_(MK_GRAFT_E_MEM);
+    usef = calloc((size_t)no + 1, 1);
+    if (!usef) MK_GR_FAIL_(MK_GRAFT_E_MEM);
     for (long t = 0; t < nto; t++)
         if (mk_graft_find_(pr, OT[3 * t]) == big) usef[OT[3 * t]] = usef[OT[3 * t + 1]] = usef[OT[3 * t + 2]] = 1;
     int nfin = 0;
@@ -1077,7 +1140,7 @@ static inline int mk_graft_stitch(const mk_graft *g, const double *PV, int pnv, 
         ed[ned].k = (uint64_t)a << 32 | (uint32_t)b, ed[ned++].c = c, ed[ned].k = (uint64_t)b << 32 | (uint32_t)c, ed[ned++].c = a;
         ed[ned].k = (uint64_t)c << 32 | (uint32_t)a, ed[ned++].c = b;
     }
-    out->nv = nfin, R.vol1 = pv[big];
+    out->nv = nfin, R.vol1 = biggest;
     qsort(ed, ned, sizeof *ed, mk_graft_decmp_);
     for (size_t i = 0; i < ned; i++) {
         if (i && ed[i].k == ed[i - 1].k) R.dup++;
@@ -1197,7 +1260,7 @@ out:
     if (ret < 0) mk_gmesh_free(out);
     if (rep) *rep = R;
     mk_gcut_free_(&CS), mk_gcut_free_(&CP), mk_bvh_free(&OB), free(mark), free(NT), free(buf);
-    free(de), free(ed), free(startS), free(nextS), free(pe), free(weld), free(newid), free(OT), free(pr), free(fin), free(pt), free(ins), free(OV), free(pv);
+    free(de), free(ed), free(startS), free(nextS), free(pe), free(weld), free(newid), free(OT), free(pr), free(fin), free(pt), free(ins), free(OV), free(volumes);
     free(dead), free(usep), free(usef), free(rt), free(sl), free(so), free(slen), free(smet), free(startP), free(lv), free(ltl), free(lpre);
     free(pq), free(pd), free(lw), free(lkeep), free(pseen), free(lst);
     return ret;

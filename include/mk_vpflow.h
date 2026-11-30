@@ -57,18 +57,27 @@ static inline void mk_vp_eval(const mk_vp *P, const double *x, double A[3], doub
 {
     for (int c = 0; c < 3; c++) { A[c] = 0; for (int d = 0; d < 3; d++) J[c][d] = 0; }
     if (mk_vp_ok(P)) goto bad; /* a refused grid: NaN, as for mk_vp_advect */
+    if (!isfinite(x[0]) || !isfinite(x[1]) || !isfinite(x[2])) goto bad;
     int i0[3];
     double w[3][4], dw[3][4];
     for (int ax = 0; ax < 3; ax++) {
         double g = (x[ax] - P->o[ax]) / P->h[ax];
+#if defined(MK_MUTATE) && MK_MUTATE == 1099
+        if (0) { /* planted fault 1099: a grid coordinate past the range taken as NaN */
+#else
+        if (!isfinite(g)) {
+#endif
+            long double wide = ((long double)x[ax] - P->o[ax]) / P->h[ax];
+            if (!P->per[ax] && (wide < -3 || wide > P->n[ax] + 2)) return;
+            if (P->per[ax]) wide = fmodl(wide, P->n[ax]);
+            g = (double)wide;
+        }
         /* a NaN or infinite x, o or h, a zero h, a bad axis */
         if (P->n[ax] < 1 || P->n[ax] > INT_MAX - 4 || !isfinite(g)) goto bad;
         if (P->per[ax]) {
             if (fabs(g) > 0x1p30) g = fmod(g, P->n[ax]); /* whole periods out first, so the node index fits an int */
         } else if (g < -3 || g > P->n[ax] + 2) {
-            /* two cells past the grid every node is missing: zero, unless x is not finite; one test, so the function
-               stays small enough to inline */
-            if (!isfinite(x[0] + x[1] + x[2])) goto bad;
+            /* two cells past the grid every node is missing */
             return;
         }
         const double f = floor(g);

@@ -35,9 +35,10 @@
    2^-370 across would read outside everywhere): the answers are those of the scaled mesh at the scaled point. So the
    meshes taken run from the smallest to about 1e76 across. In the scaled mesh a node of radius under 2^-240 is never
    expanded, its triangles summed exactly, so a small part beside a large one keeps the bound. A mesh scaled by a power
-   of 2 gives the same bits, the tree being the same (tested at 2^-30, 2^30 and 2^-370). The exact terms multiply
-   three distances, so at points within about 2^-340 of a triangle's corners (in a mesh 1 across) they underflow: there
-   the sum is not to rounding and the bound does not cover it. A triangle of zero area adds 0, as in mk_winding_number.
+   of 2 gives the same bits, the tree being the same (tested at 2^-30, 2^30 and 2^-370). The exact terms use the same displacement scaling as
+   mk_winding_number, which scales only when all three displacements are past 2^300 or under 2^-300; the terms square
+   distances, so at points within about 2^-511 of one corner of a triangle (in a mesh 1 across) they underflow: there the
+   sum is not to rounding and the bound does not cover it (the unit cube at 2^-540 (0.3, 0.2, 0.5): 2.34 for 1). A triangle of zero area adds 0, as in mk_winding_number.
    A query adds its terms in the tree's depth-first order, so its bits depend only on the tree and p. The batches run
    on OpenMP threads when the caller builds with -fopenmp (mk_par.h), each answer the single call's bit for bit.
    Stable: calls and results do not change between releases. */
@@ -77,7 +78,11 @@ static inline void mk_wind_free(mk_wind *W)
 static inline double mk_wind_tri_(const double *a, const double *b, const double *c, const double *p)
 {
     double A[3], Bv[3], C[3];
+#if defined(MK_MUTATE) && MK_MUTATE == 1171
     for (int k = 0; k < 3; k++) A[k] = a[k] - p[k], Bv[k] = b[k] - p[k], C[k] = c[k] - p[k];
+#else
+    mk_solid_angle_vectors_(a, b, c, p, A, Bv, C);
+#endif
     const double la = sqrt(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]), lb = sqrt(Bv[0] * Bv[0] + Bv[1] * Bv[1] + Bv[2] * Bv[2]), lc = sqrt(C[0] * C[0] + C[1] * C[1] + C[2] * C[2]);
     const double num = A[0] * (Bv[1] * C[2] - Bv[2] * C[1]) - A[1] * (Bv[0] * C[2] - Bv[2] * C[0]) + A[2] * (Bv[0] * C[1] - Bv[1] * C[0]);
     const double den = la * lb * lc + (A[0] * Bv[0] + A[1] * Bv[1] + A[2] * Bv[2]) * lc + (Bv[0] * C[0] + Bv[1] * C[1] + Bv[2] * C[2]) * la + (C[0] * A[0] + C[1] * A[1] + C[2] * A[2]) * lb;
@@ -110,15 +115,15 @@ static inline void mk_wind_pt_(const mk_wind *W, const double *p, double *q)
 static inline double mk_wind_exact_(const mk_wind *W, const double *q)
 {
     const mk_bvh *B = W->B;
-#if defined(MK_MUTATE) && MK_MUTATE == 994
-    const double pp[3] = {q[0] / W->scale, q[1] / W->scale, q[2] / W->scale}; /* 994: the exact sum on the mesh as given */
-    return mk_winding_number(B->V, B->T, B->nt, pp);
-#endif
     if (W->scale == 1) return mk_winding_number(B->V, B->T, B->nt, q);
     double s = 0;
     for (int t = 0; t < B->nt; t++) {
         double a[3], b[3], c[3];
+#if defined(MK_MUTATE) && MK_MUTATE == 994
+        mk_wind_corners_(B, t, 1, a, b, c); /* planted fault 994: the corners unscaled against a scaled point */
+#else
         mk_wind_corners_(B, t, W->scale, a, b, c);
+#endif
         s += mk_wind_tri_(a, b, c, q);
     }
     return s / (4 * 3.14159265358979323846);

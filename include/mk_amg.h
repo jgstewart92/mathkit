@@ -41,8 +41,8 @@
    aggregation passes, the transpose and the dense factor are serial. Each row is formed by one thread in a fixed order,
    so the hierarchy and every V-cycle are the same bytes at any thread count and without OpenMP.
 
-   Return codes: 0, or -1 for a bad argument, no memory or more than INT_MAX entries in a matrix (the hierarchy is then
-   empty; mk_amg_free is safe either way). Header only, C23. */
+   Return codes: 0, or -1 for a bad argument, no memory, a coarse basis coefficient outside the finite range, or more
+   than INT_MAX entries in a matrix (the hierarchy is then empty; mk_amg_free is safe either way). Header only, C23. */
 #ifndef MK_AMG_H
 #define MK_AMG_H
 #include "mk_krylov.h"
@@ -286,8 +286,10 @@ static inline int mk_amg_strength_(const mk_csr *A, int nnode, const int *dp, co
         if (isfinite(A->val[k])) amax = fmax(amax, fabs(A->val[k]));
 #if defined(MK_MUTATE) && MK_MUTATE == 680
     const double sc = 1; /* planted fault: the squares at A's own scale */
+#elif defined(MK_MUTATE) && MK_MUTATE == 1041
+    const double sc = amax > 0x1p400 || (amax > 0 && amax < 0x1p-400) ? ldexp(1.0, -ilogb(amax)) : 1; /* planted fault 1041: past 2^1023 */
 #else
-    const double sc = amax > 0x1p400 || (amax > 0 && amax < 0x1p-400) ? ldexp(1.0, -ilogb(amax)) : 1;
+    const double sc = amax > 0x1p400 || (amax > 0 && amax < 0x1p-400) ? ldexp(1.0, -ilogb(amax) > 1023 ? 1023 : -ilogb(amax)) : 1;
 #endif
     MK_KR_FOR_(nnode, i0, i1, mk_amg_dd_blk_(A, dp, dn, sc, dd, i0, i1));
     const mk_amg_strc_ q = {A, dp, dn, dd, theta, sc};
@@ -352,6 +354,18 @@ static inline void mk_amg_qr_blk_(const int *ap, const int *al, const double *B,
         for (int t = 0; t < nb; t++) {
             double *v = q + (size_t)k * (size_t)nd, n0 = 0;
             for (int r = 0; r < nd; r++) v[r] = B[(size_t)rows[r] * (size_t)nb + (size_t)t], n0 += v[r] * v[r];
+#if defined(MK_MUTATE) && MK_MUTATE == 1042
+            if (0) { /* planted fault 1042: a column past the range left unscaled */
+#else
+            if (!isfinite(n0) || n0 < 0x1p-900) {
+#endif
+                double vmax = 0;
+                for (int r = 0; r < nd; r++) vmax = fmax(vmax, fabs(v[r]));
+                if (vmax > 0 && isfinite(vmax)) {
+                    n0 = 0;
+                    for (int r = 0; r < nd; r++) v[r] /= vmax, n0 += v[r] * v[r];
+                }
+            }
             for (int rep = 0; rep < 2; rep++)
                 for (int j = 0; j < k; j++) {
                     const double *u = q + (size_t)j * (size_t)nd;
@@ -420,8 +434,13 @@ static inline int mk_amg_tent_(int n, int nnode, const int *dp, const int *agg, 
     }
     for (int a = 0; a < na; a++)
         for (int j = 0; j < kc[a]; j++)
-            for (int t = 0; t < nb; t++)
-                (*Bc)[((size_t)(*cp)[a] + (size_t)j) * (size_t)nb + (size_t)t] = Rc[((size_t)a * (size_t)nb + (size_t)j) * (size_t)nb + (size_t)t];
+            for (int t = 0; t < nb; t++) {
+                const double b = Rc[((size_t)a * (size_t)nb + (size_t)j) * (size_t)nb + (size_t)t];
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1138) /* planted fault: accept an overflowing coarse coefficient */
+                if (!isfinite(b)) goto out;
+#endif
+                (*Bc)[((size_t)(*cp)[a] + (size_t)j) * (size_t)nb + (size_t)t] = b;
+            }
     ret = 0;
 out:
     if (ret) mk_csr_free(T), free(*Bc), free(*cp), *Bc = NULL, *cp = NULL;
@@ -514,16 +533,21 @@ static inline int mk_amg_opts_ok_(const mk_amg_opts *o)
 
 /* the hierarchy of a square A: S NULL or a matrix of A's size whose entries give the first level's strength in A's place
    (its other levels use their own operators); nnode nodes with unknowns dp (dp[0] 0, never falling, dp[nnode] = A->n;
-   NULL: one unknown a node, nnode A->n); B and nb as above (NULL: the constants, nb then 1); opt NULL for
+   NULL: one unknown a node, nnode A->n); B and nb as above (finite entries; NULL: the constants, nb then 1); opt NULL for
    mk_amg_defaults. 0, or -1 as above. */
 static inline int mk_amg_build(mk_amg *G, const mk_csr *A, const mk_csr *S, int nnode, const int *dp, int nb, const double *B, const mk_amg_opts *opt)
 {
     memset(G, 0, sizeof *G);
     G->o = opt ? *opt : mk_amg_defaults();
     if (!A || A->n < 0 || !mk_amg_opts_ok_(&G->o) || (S && S->n != A->n)) return -1;
+    for (int e = 0; e < A->rowptr[A->n]; e++) if (!isfinite(A->val[e])) return -1;
+    if (S) for (int e = 0; e < S->rowptr[S->n]; e++) if (!isfinite(S->val[e])) return -1;
     const int n0 = A->n;
     if (!B) nb = 1;
     if (nb < 1 || nb > MK_AMG_MAXNB) return -1;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1137) /* planted fault: accept a nonfinite near-null column */
+    if (B) for (size_t i = 0; i < (size_t)n0 * (size_t)nb; i++) if (!isfinite(B[i])) return -1;
+#endif
     if (!dp) nnode = n0;
     if (nnode < 0) return -1;
     if (dp) {

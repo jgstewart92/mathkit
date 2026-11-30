@@ -39,6 +39,21 @@ static double cond_t(double nu, double t, long double F)
     return (double)(fabsl(t * f / F));
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    const double k = DBL_TRUE_MIN;
+    CHECK(mk_chi2_cdf(0, k) == 0 && mk_chi2_upper(0, k) == 1 && mk_chi2_quantile(0, k) == 0 && mk_chi2_quantile_upper(1, k) == 0,
+          "chi-square of k 2^-1074 (k / 2 rounds to 0): cdf(0) 0, upper(0) 1, quantile(0) 0, upper quantile(1) 0");
+    const double tail = mk_chi2_upper(k, k), quant = mk_chi2_quantile_upper(k, k);
+    const double tref = (double)((long double)k * 0.5L * (-0.57721566490153286061L - logl((long double)k) + logl(2)));
+    CHECK(mk_chi2_cdf(1, k) == 1 && tail == tref && quant > 0 && quant < 1 && mk_chi2_upper(quant, k) == k,
+          "chi-square of k 2^-1074: upper(2^-1074) %a, (k / 2) E1(x / 2) %a; upper quantile(2^-1074) %.17g, its upper tail back %a", tail, tref, quant, mk_chi2_upper(quant, k));
+}
 int main(void)
 {
     signgam = 7;
@@ -54,7 +69,7 @@ int main(void)
         const int n = sscanf(l, "%7s %63s %63s %63s %63s", fm, s1, s2, s3, s4);
         if (n < 3) continue;
         const double a = strtod(s1, 0), b = strtod(s2, 0);
-        if (!strcmp(fm, "lg")) add(&lg, mk_lgamma(a), strtold(s2, 0), 8, l);
+        if (!strcmp(fm, "lg")) add(&lg, mk_lgamma(a), strtold(s2, 0), 4, l);
         else if (!strcmp(fm, "gp")) {
             const long double rp = strtold(s3, 0);
             add(&P, mk_gamma_p(a, b), rp, 8 * (1 + cond_gamma(a, b, rp)), l);
@@ -62,14 +77,14 @@ int main(void)
                 const long double rq = strtold(s4, 0);
                 add(&Q, mk_gamma_q(a, b), rq, 8 * (1 + cond_gamma(a, b, rq)), l);
             }
-        } else if (!strcmp(fm, "nc")) add(&nc, mk_norm_cdf(a), strtold(s2, 0), 4, l);
+        } else if (!strcmp(fm, "nc")) add(&nc, mk_norm_cdf(a), strtold(s2, 0), 2, l);
         else if (!strcmp(fm, "nq")) {
             const long double r = strtold(s2, 0);
             if (r == 0) zeros &= mk_norm_quantile(a) == 0;
             else add(&nq, mk_norm_quantile(a), r, 4, l);
         } else if (!strcmp(fm, "c2")) {
-            if (strcmp(s3, "upper")) add(&c2l, mk_chi2_quantile(b, a), strtold(s4, 0), 16, l);
-            else add(&c2u, mk_chi2_quantile_upper(b, a), strtold(s4, 0), 16, l);
+            if (strcmp(s3, "upper")) add(&c2l, mk_chi2_quantile(b, a), strtold(s4, 0), 8, l);
+            else add(&c2u, mk_chi2_quantile_upper(b, a), strtold(s4, 0), 8, l);
         } else if (!strcmp(fm, "tc")) {
             const long double r = strtold(s3, 0);
             add(&tc, mk_t_cdf(b, a), r, 8 * (1 + cond_t(a, b, r)) + 24 + (a > 100 ? 1.5 * (a + b * b) / (b * b) : 0), l);
@@ -77,14 +92,14 @@ int main(void)
         } else if (!strcmp(fm, "tq")) add(&tq, mk_t_quantile(b, a), strtold(s3, 0), 16, l);
     }
     fclose(in);
-    ROW(lg, "log Gamma from 1e-300 to 1e300", "8");
+    ROW(lg, "log Gamma from 1e-300 to 1e300", "4");
     ROW(P, "P(a, x), a 0.001 to 1e5, down to 1e-300", "8 (1 + c), c = x f(x) / P");
     ROW(Q, "Q(a, x), a 0.001 to 1e5, down to 1e-300", "8 (1 + c), c = x f(x) / Q");
-    ROW(nc, "Phi from -38 to 8.5", "4");
+    ROW(nc, "Phi from -38 to 8.5", "2");
     ROW(nq, "Phi^-1 from the least subnormal to 1 - 2^-30", "4");
     CHECK(zeros, "Phi^-1(1/2) is 0");
-    ROW(c2l, "chi-square quantiles, lower tail 1e-100 to 1/2, k 1 to 1e5", "16");
-    ROW(c2u, "chi-square quantiles, upper tail 1e-100 to 1/2, k 1 to 1e5", "16");
+    ROW(c2l, "chi-square quantiles, lower tail 1e-100 to 1/2, k 1 to 1e5", "8");
+    ROW(c2u, "chi-square quantiles, upper tail 1e-100 to 1/2, k 1 to 1e5", "8");
     ROW(tc, "t cdf, nu 0.5 to 1e5, |t| 1e-8 to 1e150", "8 (1 + c) + 24, + 1.5 (nu + t^2) / t^2 past nu 100");
     ROW(tcs, "t cdf, nu 0.5 to 100", "8 (1 + c) + 24");
     ROW(tq, "t quantiles, nu 1 to 1000, tails 1e-300 to 0.4", "16");
@@ -212,5 +227,6 @@ int main(void)
         CHECK(e2 <= 2.5 * (8 * (1 + c2) + 24), "t cdf at nu 19.2, t -1.65, where the two fractions meet, within 2.5 times 8 (1 + c) + 24 eps: %.2f times", e2 / (8 * (1 + c2) + 24));
         CHECK(e3 <= 1e-5, "t quantile near p = 1/2 (p - 1/2 5.6e-8) at nu 1.1e-9, t 4.5e39, within 1e-5: %.2g", e3);
     }
+    range_rows();
     return wrong;
 }

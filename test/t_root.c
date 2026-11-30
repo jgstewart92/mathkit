@@ -38,6 +38,124 @@ static double bowl1(double x) { return (x - 1) * (x - 1); }
 static double bowlbig(double x) { const double d = x * 0x1p-1023 - 1.25; return d * d; } /* its minimum 1.25 2^1023 */
 static double negx(double x) { return -x; }
 
+typedef struct { long calls; double x[16], y[16]; } scan_probe;
+static double scan_values(double x, void *ctx)
+{
+    scan_probe *p = ctx;
+    const long i = p->calls++;
+    if (i >= 16) return NAN;
+    p->x[i] = x;
+    return p->y[i];
+}
+static void scan_rows(void)
+{
+    double a = 71, b = 72;
+    scan_probe p = {0, {0}, {-1, 1, -1, 1, -1}};
+    int e = mk_root_scan(scan_values, &p, 0, 4, 5, 0, &a, &b);
+    CHECK(e == 0 && a == 0 && b == 1, "scan: the first of four sign changes is [0, 1]");
+    CHECK(p.calls == 5 && p.x[0] == 0 && p.x[1] == 1 && p.x[2] == 2 && p.x[3] == 3 && p.x[4] == 4,
+          "scan: all five callbacks in grid order even after finding a bracket");
+    p = (scan_probe){0, {0}, {-1, -1, 1, 1, 1}};
+    e = mk_root_scan(scan_values, &p, 1, 10000, 5, 1, &a, &b);
+    CHECK(e == 0 && a == 10 && b == 100 && p.calls == 5 && p.x[0] == 1 && p.x[3] == 1000 && p.x[4] == 10000,
+          "scan: logarithmic grid 1, 10, 100, 1000, 10000 gives [10, 100]");
+    p = (scan_probe){0, {0}, {-1, INFINITY, 1}};
+    a = 71, b = 72;
+    e = mk_root_scan(scan_values, &p, 0, 2, 3, 0, &a, &b);
+    CHECK(e == -1 && a == 71 && b == 72 && p.calls == 3, "scan: infinity breaks adjacency and no bracket leaves outputs alone");
+    p = (scan_probe){0, {0}, {-1, NAN, 1, -1}};
+    e = mk_root_scan(scan_values, &p, 0, 3, 4, 0, &a, &b);
+    CHECK(e == 0 && a == 2 && b == 3, "scan: NaN breaks adjacency, a later finite pair is accepted");
+    p = (scan_probe){0, {0}, {NAN, 0, NAN}};
+    CHECK(mk_root_scan(scan_values, &p, 0, 2, 3, 0, &a, &b) == -1, "scan: an isolated zero with non-finite neighbours is missed");
+    p = (scan_probe){0, {0}, {1, -0.0, 1}};
+    e = mk_root_scan(scan_values, &p, 0, 2, 3, 0, &a, &b);
+    CHECK(e == 0 && a == 0 && b == 1, "scan: an exact interior zero returns the first adjacent finite pair");
+    p = (scan_probe){0, {0}, {0, 1}};
+    e = mk_root_scan(scan_values, &p, 0, 2, 2, 0, &a, &b);
+    CHECK(e == 0 && a == 0 && b == 2, "scan: an exact left endpoint zero is accepted");
+    p = (scan_probe){0, {0}, {1, 0}};
+    e = mk_root_scan(scan_values, &p, 0, 2, 2, 0, &a, &b);
+    CHECK(e == 0 && a == 0 && b == 2, "scan: an exact right endpoint zero is accepted");
+    p = (scan_probe){0, {0}, {-0x1p-1074, -0x1p-1074, 0x1p-1074}};
+    e = mk_root_scan(scan_values, &p, 0, 2, 3, 0, &a, &b);
+    CHECK(e == 0 && a == 1 && b == 2, "scan: signs compared without a product that could underflow");
+    p = (scan_probe){0, {0}, {-1, -1, 1}};
+    e = mk_root_scan(scan_values, &p, -DBL_MAX, DBL_MAX, 3, 0, &a, &b);
+    CHECK(e == 0 && p.x[0] == -DBL_MAX && p.x[1] == 0 && p.x[2] == DBL_MAX && a == 0 && b == DBL_MAX,
+          "scan: linear endpoints may span more than DBL_MAX without overflowing the midpoint");
+    p = (scan_probe){0, {0}, {-1, -1, 1}};
+    e = mk_root_scan(scan_values, &p, DBL_TRUE_MIN, DBL_MAX, 3, 1, &a, &b);
+    CHECK(e == 0 && p.x[0] == DBL_TRUE_MIN && p.x[2] == DBL_MAX && isfinite(p.x[1]) && p.x[1] > DBL_TRUE_MIN && p.x[1] < DBL_MAX,
+          "scan: logarithmic ratio past DBL_MAX uses finite logarithms, exact endpoints");
+    p = (scan_probe){0, {0}, {-1, -1, -1, 1}};
+    e = mk_root_scan(scan_values, &p, 1, nextafter(1, 2), 4, 0, &a, &b);
+    CHECK(e == 0 && p.calls == 4 && p.x[0] <= p.x[1] && p.x[1] <= p.x[2] && p.x[2] <= p.x[3],
+          "scan: representationally repeated points still make exactly n ordered callbacks");
+    cnt k = mk(sq2);
+    mk_root_out r;
+    e = mk_root_scan(callf, &k, 0, 4, 9, 0, &a, &b);
+    CHECK(e == 0 && k.calls == 9 && a == 1 && b == 1.5 && mk_root_brent(callf, &k, a, b, NULL, &r) == 0 && fabs(r.x - sqrt(2)) <= 4 * DBL_EPSILON,
+          "scan then Brent: x^2 - 2 bracket [1, 1.5], root within four eps of sqrt(2)");
+    k = mk(nanmid);
+    e = mk_root_scan(callf, &k, 0, 2, 2, 0, &a, &b);
+    CHECK(e == 0 && a == 0 && b == 2 && mk_root_brent(callf, &k, a, b, NULL, &r) == -1 && isnan(r.fx),
+          "scan then Brent: finite bracket ends do not conceal a NaN inside");
+    k = mk(par);
+    CHECK(mk_root_scan(callf, &k, 0, 1, 3, 0, &a, &b) == -1 && k.calls == 3,
+          "scan: an unsampled double root without a sign change is missed");
+    p = (scan_probe){0, {0}, {1, 1}};
+    a = 71, b = 72;
+    CHECK(mk_root_scan(NULL, &p, 0, 1, 2, 0, &a, &b) == -1, "scan refuses NULL callback");
+    CHECK(mk_root_scan(scan_values, &p, 0, 1, 2, 0, NULL, &b) == -1 && mk_root_scan(scan_values, &p, 0, 1, 2, 0, &a, NULL) == -1,
+          "scan refuses either NULL output");
+    CHECK(mk_root_scan(scan_values, &p, 0, 1, 2, 0, &a, &a) == -1, "scan refuses aliased outputs");
+    CHECK(mk_root_scan(scan_values, &p, 0, 1, -1, 0, &a, &b) == -1 && mk_root_scan(scan_values, &p, 0, 1, 0, 0, &a, &b) == -1 &&
+          mk_root_scan(scan_values, &p, 0, 1, 1, 0, &a, &b) == -1, "scan refuses every count below two");
+    CHECK(mk_root_scan(scan_values, &p, 1, 1, 2, 0, &a, &b) == -1 && mk_root_scan(scan_values, &p, 2, 1, 2, 0, &a, &b) == -1,
+          "scan refuses equal or reversed endpoints");
+    CHECK(mk_root_scan(scan_values, &p, NAN, 1, 2, 0, &a, &b) == -1 && mk_root_scan(scan_values, &p, 0, NAN, 2, 0, &a, &b) == -1 &&
+          mk_root_scan(scan_values, &p, -INFINITY, 1, 2, 0, &a, &b) == -1 && mk_root_scan(scan_values, &p, 0, INFINITY, 2, 0, &a, &b) == -1,
+          "scan refuses NaN or infinite endpoints");
+    CHECK(mk_root_scan(scan_values, &p, 0, 1, 2, -1, &a, &b) == -1 && mk_root_scan(scan_values, &p, 0, 1, 2, 2, &a, &b) == -1,
+          "scan refuses spacing other than zero or one");
+    CHECK(mk_root_scan(scan_values, &p, -1, 1, 2, 1, &a, &b) == -1 && mk_root_scan(scan_values, &p, 0, 1, 2, 1, &a, &b) == -1,
+          "scan refuses nonpositive lower endpoint for log spacing");
+    CHECK(p.calls == 0 && a == 71 && b == 72, "scan: every bad-argument refusal made zero callbacks and preserved outputs");
+}
+
+#include "scan_cases.h"
+typedef struct { const scan_case *data; long used; int bad; } scan_replay;
+static double scan_replay_call(double x, void *ctx)
+{
+    scan_replay *p = ctx;
+    if (p->used >= p->data->count) { p->bad++; return NAN; }
+    const scan_sample *s = &p->data->samples[p->used++];
+    if (fabs(x - s->x) > 4 * DBL_EPSILON * fabs(s->x)) p->bad++;
+    return s->f;
+}
+static void scan_trace_rows(void)
+{
+    const long n = (long)(sizeof scan_cases / sizeof scan_cases[0]);
+    for (long i = 0; i < n; i++) {
+        const scan_case *c = &scan_cases[i];
+        scan_replay p = {c, 0, 0};
+        double a = 71, b = 72;
+        int e = mk_root_scan(scan_replay_call, &p, c->lo, c->hi, 41, 1, &a, &b);
+        const int scan_ok = e == c->status && p.used == 41 && !p.bad &&
+            (e ? a == 71 && b == 72 : a == c->a && b == c->b);
+        mk_root_out r = {0};
+        if (!e) {
+            const mk_root_opts o = {0, 5e-8, 100};
+            e = mk_root_brent(scan_replay_call, &p, a, b, &o, &r);
+        }
+        const int ok = scan_ok && e == c->status && !p.bad && p.used == c->count &&
+            (c->status || r.x == c->root);
+        CHECK(ok, "scan then Brent, frozen nonlinear trace %ld: status %d, %ld/%ld responses, %d abscissa mismatches",
+              i + 1, e, p.used, c->count, p.bad);
+    }
+}
+
 int main(void)
 {
     mk_root_out r;
@@ -218,5 +336,7 @@ int main(void)
         e = mk_min_brent(callf, &k, a, b, NULL, &r);
         CHECK(e == 0 && k.hi <= b && b - r.x <= 4 * 0x1p-26 * b, "-x on [1e308, 1.5e308]: the end b, every call inside (%d, %.17g)", e, r.x);
     }
+    scan_rows();
+    scan_trace_rows();
     return wrong;
 }

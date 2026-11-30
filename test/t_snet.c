@@ -2,7 +2,19 @@
    sphere's 4/3 pi R^3), the same ball from its distance field, the ball split into two labels, a torus (Euler 0), two
    voxels touching at an edge, the refusals. With a folder argument it also writes the surfaces there as OBJ files,
    which test/check.sh checks with meshcheck. */
+#include <stdlib.h>
+static int count_allocations, allocation_attempts;
+static void *face_allocation(size_t n)
+{
+    if (count_allocations) {
+        allocation_attempts++;
+        return NULL;
+    }
+    return malloc(n);
+}
+#define malloc face_allocation
 #include "../include/mk_snet.h"
+#undef malloc
 #include "t.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -184,6 +196,25 @@ int main(int argc, char **argv)
         const int r4 = mk_snet_build(g, n, n, n, org, h, -1, &e), r5 = mk_snet_build(g, INT_MAX, 2, 2, org, h, 0, &e);
         CHECK(r1 == -1 && r2 == -1 && r3 == -1 && r4 == -1 && r5 == -1 && !e.V && !e.cell && e.nv == 0,
               "refused, the net left empty: nx 0, h 0, a NaN origin, iters -1, nx INT_MAX");
+    }
+    { /* An all-background net has zero vertices; a missing grid is still a bad argument. */
+        const uint8_t background = 0;
+        mk_snet empty;
+        const int built = mk_snet_build(&background, 1, 1, 1, org, h, 0, &empty);
+        const int labels = mk_snet_split(&empty, NULL, 1);
+        const int scalar = mk_snet_split_iso(&empty, NULL, 0);
+        CHECK(built == 0 && empty.nv == 0 && labels == -1 && scalar == -1,
+              "empty surface, missing label and scalar grids: split returns %d and %d (both -1)", labels, scalar);
+        for (int iso = 0; iso < 2; iso++) {
+            int *triangles = NULL;
+            allocation_attempts = 0, count_allocations = 1;
+            const int rc = iso ? mk_snet_faces_iso(&empty, NULL, 0, &triangles) : mk_snet_faces(&empty, NULL, 1, &triangles);
+            count_allocations = 0;
+            CHECK(built == 0 && rc == -1 && !triangles && allocation_attempts == 0,
+                  "missing %s grid for faces: result %d, %d allocations attempted", iso ? "scalar" : "label", rc, allocation_attempts);
+            free(triangles);
+        }
+        mk_snet_free(&empty);
     }
     free(g);
     { /* a net left empty by a refusal answers -1 for any cell's vertex */

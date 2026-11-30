@@ -414,6 +414,7 @@ static inline int mk_bdf_take_(mk_bdf_state *s, double t1, long *used)
         ++*used;
         const int k = s->k;
         const double t = s->t, hmin = 16 * (nextafter(fabs(t), INFINITY) - fabs(t));
+        const double tround = isfinite(t1) ? nextafter(fabs(t1), INFINITY) - fabs(t1) : 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 980
         const double rem = t1 - t; /* planted fault 980: the time left read off the clock alone */
 #else
@@ -427,7 +428,11 @@ static inline int mk_bdf_take_(mk_bdf_state *s, double t1, long *used)
 #if defined(MK_MUTATE) && MK_MUTATE == 983
         if (rem <= 1.1 * absh) absh = rem, done = 1; /* planted fault 983: the stretch past hmax */
 #else
-        if (rem <= 1.1 * absh && !(s->hmax > 0 && rem > s->hmax * (1 + 1e-12))) absh = rem, done = 1; /* stretched (never past hmax, to rounding) or shortened to land on t1 */
+#if defined(MK_MUTATE) && MK_MUTATE == 1043
+        if (rem <= 1.1 * absh && !(s->hmax > 0 && rem > s->hmax * (1 + 1e-12))) absh = rem, done = 1; /* planted fault 1043: past hmax by 1e-12 of it */
+#else
+        if (rem <= 1.1 * absh && !(s->hmax > 0 && rem > s->hmax + tround)) absh = rem, done = 1; /* stretched (past hmax by at most the clock's ulp) or shortened to land on t1 */
+#endif
 #endif
 #if !(defined(MK_MUTATE) && MK_MUTATE == 880)
         else if (rem <= 8 * absh) {
@@ -446,7 +451,11 @@ static inline int mk_bdf_take_(mk_bdf_state *s, double t1, long *used)
            pieces of one length keeps one step from piece to piece, where a rescale at each end would reset that
            count every piece; a change within rounding is no change. Further from t1 the count of steps left can
            flip with t's rounding of tiny steps, so no division there */
-        if (fabs(absh - s->hd) <= 1e-12 * s->hd) absh = s->hd;
+#if defined(MK_MUTATE) && MK_MUTATE == 1044
+        if (fabs(absh - s->hd) <= 1e-12 * s->hd) absh = s->hd; /* planted fault 1044: the landing snapped too */
+#else
+        if ((!done || fabs(absh - s->hd) <= tround) && fabs(absh - s->hd) <= 1e-12 * s->hd) absh = s->hd;
+#endif
         if (!(absh >= hmin) && !done) return -1;
         if (absh != s->hd) {
             mk_bdf_rescale_(s, absh / s->hd);

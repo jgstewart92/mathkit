@@ -405,6 +405,10 @@ int main(void)
                         const double wz = mk_wind_at(&WZ, r, 2, &ez);
                         tiny_in += mk_wind_inside(&WZ, r) != in, tiny_over += fabs(wz - (rev ? -in : in)) > ez + 1e-13, tn++;
                     }
+            const double far[3] = {1e300, -1e300, 0};
+            const double exact_far = mk_wind_at(&WQ, far, INFINITY, NULL);
+            const double leaf_far = mk_wind_at(&WQ, far, DBL_MAX, NULL);
+            CHECK(exact_far == 0 && leaf_far == 0, "tiny cube at a finite far point: exact %.17g, leaf sum %.17g", exact_far, leaf_far);
             double ef = 1;
             const double wf = mk_wind_at(&WQ, (double[3]){1e300, 0, 0}, 2, &ef);
             same &= wf == 0 && ef == 0 && mk_wind_inside(&WQ, (double[3]){1e300, -1e300, 0}) == 0 && WM.scale == 1 && WQ.scale == 0x1p370 && WZ.scale == 0x1p1023;

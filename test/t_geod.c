@@ -198,6 +198,61 @@ static double now_us(void)
     return 1e6 * (double)ts.tv_sec + 1e-3 * (double)ts.tv_nsec;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* f run in a child process: a crash or a sanitizer's stop there fails the row, not the test */
+static int kid_ok_(int (*f)(void))
+{
+    fflush(NULL);
+    const pid_t pid = fork();
+    if (pid == 0) _Exit(f() ? 0 : 1);
+    if (pid < 0) return 0;
+    int s = 0;
+    return waitpid(pid, &s, 0) == pid && WIFEXITED(s) && WEXITSTATUS(s) == 0;
+}
+
+static int malformed_graph(void)
+{
+    int rp[] = {0, 1}, col = 0, src = 0;
+    double val = 0, d = 37;
+    mk_csr G = {1, rp, NULL, &val};
+    if (mk_dijkstra(&G, 1, &src, NULL, INFINITY, &d, NULL, NULL) != -1 || d != 37) return 0;
+    G.col = &col, G.val = NULL;
+    return mk_dijkstra(&G, 1, &src, NULL, INFINITY, &d, NULL, NULL) == -1 && d == 37;
+}
+static void range_rows(void)
+{
+    CHECK(kid_ok_(malformed_graph), "mk_dijkstra on a graph with an edge but no col, then no val: -1 both times, dist untouched");
+    int ok = 1;
+    const double sizes[] = {0x1p-600, 0x1p600, 1e-200, 1e200};
+    for (int i = 0; i < 4; ++i) {
+        const double s = sizes[i], V[] = {0, 0, 0, s, 0, 0};
+        const int C[] = {0, 1};
+        mk_csr G = {0};
+        const int r = mk_edge_graph(&G, 2, V, 2, 1, C);
+        ok &= r == 0 && G.val && G.val[0] == s && G.val[1] == s;
+        mk_csr_free(&G);
+    }
+    CHECK(ok, "mk_edge_graph's lengths 2^-600, 2^600, 1e-200 and 1e200 exactly (their squares past the range)");
+    ok = 1;
+    const double scales[] = {0x1p400, 0x1p-400, 1};
+    double ratio[3];
+    for (int i = 0; i < 3; ++i) {
+        const double s = scales[i], V[] = {-s, 0, 0, s, 0, 0, 0, s, 0};
+        const int T[] = {0, 1, 2}, src[] = {0, 1};
+        double d[3];
+        const int r = mk_fastmarch(3, V, 1, T, 2, src, NULL, INFINITY, d);
+        ratio[i] = d[2] / s;
+        ok &= r == 3 && fabs(ratio[i] - 1) < 8 * DBL_EPSILON;
+    }
+    CHECK(ok, "mk_fastmarch, a plane wave from two sources over one triangle at scales 2^400, 2^-400 and 1: the far corner at %.17g, %.17g, %.17g of the scale (1)", ratio[0], ratio[1], ratio[2]);
+}
 int main(void)
 {
     /* 1. edge graphs */
@@ -741,5 +796,6 @@ int main(void)
             mk_dijkstra_ws_free(&W), mk_csr_free(&G), free(C), free(CT);
         }
     }
+    range_rows();
     return wrong;
 }

@@ -15,7 +15,8 @@
      1))).
    Both: rho and phi hold the grid's prod n[a] values, x fastest (index (k n[1] + j) n[0] + i), and may be the same
    array. 0, or -1 (dim outside 1..3, a size under 1 or past the transform's limit, more than 2^40 points, a length not
-   positive and finite, op not one of the two, a value of rho not finite, no memory; phi is then untouched). Units are
+   positive and finite, lengths too far apart to scale together, an unrepresentable result, op not one of the two,
+   a value of rho not finite, no memory; phi is then untouched). Units are
    the caller's: rho in phi's units over length squared; lengths past 2^400 or under 2^-400 are solved on lengths scaled
    by a power of 2 (exact), so their squares stay in range.
    Accuracy: the spectral forms solve a field of modes inside the grid's band within 2 eps (log2 N + 6) max |rho| / lmin,
@@ -37,6 +38,7 @@
 #include "mk_par.h"
 #include <complex.h>
 #include <math.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -56,7 +58,7 @@ static inline size_t mk_pois_args_(int dim, const int *n, const double *l, int o
     return N;
 }
 /* lengths whose squares leave the range (one past 2^400 or under 2^-400): the solve runs on lengths scaled by 2^-e, which is
-   exact, and phi is scaled by 2^2e after; e 0 when they are in range, or too far apart to bring in together */
+   exact, and phi is scaled by 2^2e after; e 0 when they are in range, INT_MAX if too far apart to bring in together */
 static inline int mk_pois_lscale_(int dim, double ll[3])
 {
     double lo = ll[0], hi = ll[0];
@@ -65,8 +67,13 @@ static inline int mk_pois_lscale_(int dim, double ll[3])
     return 0; /* planted fault: lengths never scaled */
 #endif
     if (hi <= 0x1p400 && lo >= 0x1p-400) return 0;
-    const int e = ilogb(hi);
+#if defined(MK_MUTATE) && MK_MUTATE == 1075
+    const int e = ilogb(hi); /* planted fault 1075: the scale from the largest alone, too far apart taken */
     if (ldexp(lo, -e) < 0x1p-400) return 0;
+#else
+    const int e = (ilogb(hi) + ilogb(lo)) / 2;
+    if (ldexp(lo, -e) < 0x1p-400 || ldexp(hi, -e) > 0x1p400) return INT_MAX;
+#endif
     for (int a = 0; a < dim; a++) ll[a] = ldexp(ll[a], -e);
     return e;
 }
@@ -116,9 +123,17 @@ static inline int mk_poisson_periodic(const double *rho, double *phi, int dim, c
     const size_t N = mk_pois_args_(dim, n, l, op, 1 << 29, nn, ll);
     if (!N) return -1;
     const int le = mk_pois_lscale_(dim, ll);
+    if (le == INT_MAX) return -1;
 #if !(defined(MK_MUTATE) && MK_MUTATE == 488) /* planted fault 488: a value of rho not finite accepted */
     for (size_t k = 0; k < N; k++)
         if (!isfinite(rho[k])) return -1;
+#endif
+    double rm = 0;
+    for (size_t k = 0; k < N; k++) rm = fmax(rm, fabs(rho[k]));
+#if defined(MK_MUTATE) && MK_MUTATE == 1076
+    const int re = rm < 0; /* planted fault 1076: rho never scaled */
+#else
+    const int re = isfinite(rm) && (rm > 0x1p500 || (rm > 0 && rm < 0x1p-500)) ? ilogb(rm) : 0;
 #endif
     double complex *c = malloc(sizeof *c * N);
     double *sym = malloc(sizeof *sym * ((size_t)nn[0] + nn[1] + nn[2]));
@@ -138,7 +153,7 @@ static inline int mk_poisson_periodic(const double *rho, double *phi, int dim, c
             sym[o + m] = op == MK_POIS_SPECTRAL ? k * k : 4 * mk_pois_sin2_(m, nn[a]) / (h * h);
 #endif
         }
-    for (size_t k = 0; k < N; k++) c[k] = CMPLX(rho[k], 0);
+    for (size_t k = 0; k < N; k++) c[k] = CMPLX(scalbn(rho[k], -re), 0);
     int bad = 0;
     for (int a = 0; a < 3 && !bad; a++) bad = mk_pois_fft_axis_(c, nn, a, 0);
     const double *s0 = sym, *s1 = s0 + nn[0], *s2 = s1 + nn[1];
@@ -162,8 +177,14 @@ static inline int mk_poisson_periodic(const double *rho, double *phi, int dim, c
 #else
         const double inv = 1.0 / (double)N;
 #endif
-        if (le) for (size_t k = 0; k < N; k++) phi[k] = ldexp(creal(c[k]) * inv, 2 * le);
-        else for (size_t k = 0; k < N; k++) phi[k] = creal(c[k]) * inv;
+        for (size_t k = 0; k < N; k++) {
+            const double v = scalbn(creal(c[k]) * inv, 2 * le + re);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 488) /* 488: and the answer not finite taken */
+            if (!isfinite(v)) { bad = 1; break; }
+#endif
+            c[k] = CMPLX(v, 0);
+        }
+        if (!bad) for (size_t k = 0; k < N; k++) phi[k] = creal(c[k]);
     }
     free(c), free(sym);
     return bad ? -1 : 0;
@@ -175,8 +196,12 @@ static inline int mk_poisson_dirichlet(const double *rho, double *phi, int dim, 
     const size_t N = mk_pois_args_(dim, n, l, op, MK_DCT_NMAX, nn, ll);
     if (!N) return -1;
     const int le = mk_pois_lscale_(dim, ll);
+    if (le == INT_MAX) return -1;
     for (size_t k = 0; k < N; k++)
         if (!isfinite(rho[k])) return -1;
+    double rm = 0;
+    for (size_t k = 0; k < N; k++) rm = fmax(rm, fabs(rho[k]));
+    const int re = isfinite(rm) && (rm > 0x1p500 || (rm > 0 && rm < 0x1p-500)) ? ilogb(rm) : 0;
     double *u = malloc(sizeof *u * N), *sym = malloc(sizeof *sym * ((size_t)nn[0] + nn[1] + nn[2]));
     if (!u || !sym) { free(u), free(sym); return -1; }
     for (int a = 0, o = 0; a < 3; o += nn[a], a++)
@@ -194,7 +219,7 @@ static inline int mk_poisson_dirichlet(const double *rho, double *phi, int dim, 
 #endif
             sym[o + k] = op == MK_POIS_SPECTRAL ? w * w : 4 * mk_pois_sin2_(k + 1, 2LL * (nn[a] + 1)) / (h * h);
         }
-    memcpy(u, rho, sizeof *u * N);
+    for (size_t k = 0; k < N; k++) u[k] = scalbn(rho[k], -re);
     int bad = 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 487
     for (int a = 0; a < dim - 1 && a < 2 && !bad; a++) bad = mk_dct_grid(MK_DST_I, u, nn[0], nn[1], nn[2], a, 1.0); /* planted fault: the last axis not transformed */
@@ -211,8 +236,13 @@ static inline int mk_poisson_dirichlet(const double *rho, double *phi, int dim, 
 #else
     for (int a = 0; a < dim && !bad; a++) bad = mk_dct_grid(MK_DST_I, u, nn[0], nn[1], nn[2], a, 0.5 / (nn[a] + 1));
 #endif
-    if (!bad && le) for (size_t k = 0; k < N; k++) phi[k] = ldexp(u[k], 2 * le);
-    else if (!bad) memcpy(phi, u, sizeof *u * N);
+    if (!bad) {
+        for (size_t k = 0; k < N; k++) {
+            u[k] = scalbn(u[k], 2 * le + re);
+            if (!isfinite(u[k])) { bad = 1; break; }
+        }
+        if (!bad) memcpy(phi, u, sizeof *u * N);
+    }
     free(u), free(sym);
     return bad ? -1 : 0;
 }

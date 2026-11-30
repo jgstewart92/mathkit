@@ -3,7 +3,7 @@
    block-Jacobi or incomplete-Cholesky IC(0) preconditioning; BiCGSTAB for nonsymmetric systems; each also with a
    caller's preconditioner (mk_cg_pc, mk_bicgstab_pc: an mk_op_fn callback, such as mk_amg.h's V-cycle or mk_krylov.h's
    Chebyshev smoother). The solvers: x holds
-   the first guess and gets the answer; tol is on |b - A x| / |b|; return 0 converged, 1 not within maxit, -1 breakdown,
+   the first guess and gets the answer; overlapping b and x are refused (-1); tol is on |b - A x| / |b|; return 0 converged, 1 not within maxit, -1 breakdown,
    no memory, a bad argument or an answer that is not finite. The solvers work in units of a power of two near b's
    largest entry, so any scale of b gives the same iterations and x scaled exactly. A itself is not rescaled: entries
    past about 1e300 or below 1e-300 can still under- or overflow the dots. Threads (mk_par.h, with -fopenmp): the
@@ -16,6 +16,7 @@
 #include <float.h>
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 _Static_assert(sizeof(long) == 8, "mk_sparse.h needs LP64: it counts block entries in a long");
@@ -72,11 +73,17 @@ static inline int mk_csr_from_triplets(mk_csr *A, int n, long nnz, const int *ri
 /* the full scalar matrix of a symmetric matrix of 3x3 blocks given by its lower triangle in block CSR: row has nb + 1
    entries, block row i holds blocks row[i] .. row[i + 1] - 1, block e sits in block column col[e] <= i, and lower[9 e]
    starts its 3x3 values, row-major (a diagonal block in full). Each off-diagonal block is also placed, transposed,
-   above the diagonal. 3 nb unknowns. 0, or -1 for a block above the diagonal, a bad nb or no memory. */
+   above the diagonal. 3 nb unknowns. 0, or -1 for invalid row offsets, a block above the diagonal, a bad nb or no memory. */
 static inline int mk_csr_from_bsr3_lower(mk_csr *A, int nb, const int *row, const int *col, const double *lower)
 {
     A->n = 0, A->rowptr = A->col = NULL, A->val = NULL;
-    if (nb < 0 || nb > INT_MAX / 3 || row[nb] < 0) return -1;
+    if (nb < 0 || nb > INT_MAX / 3) return -1;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1173)
+    if (row[0] < 0) return -1;
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1168)
+    for (int i = 0; i < nb; i++) if (row[i + 1] < row[i]) return -1;
+#endif
     long nnzb = row[nb], cap = 18 * nnzb, k = 0;
     int *ri = malloc(sizeof(int) * (size_t)(2 * cap + 1));
     double *v = malloc(sizeof(double) * (size_t)(cap + 1));
@@ -318,8 +325,21 @@ static inline double mk_dot_(const double *a, const double *b, int n)
     MK_PAR_SUM_(n, i0, i1, mk_dot_blk_(a, b, i0, i1), s);
     return s;
 }
-/* the solvers work in units of 2^e, e the exponent of the largest |b_i| (0 for b = 0, at most 1023), so their dots
-   neither underflow nor overflow at extreme scales of b: r is scaled in place, u gets the scaled b, the return is 2^e.
+static inline double mk_norm_(const double *a, int n)
+{
+    const double s = mk_dot_(a, a, n);
+#if defined(MK_MUTATE) && MK_MUTATE == 1091
+    if (1) return sqrt(s); /* planted fault 1091: an underflowed square taken */
+#else
+    if (s >= DBL_MIN && isfinite(s)) return sqrt(s);
+#endif
+    double h = 0;
+    for (int i = 0; i < n; i++) h = hypot(h, a[i]);
+    return h;
+}
+/* the solvers work in units of 2^e, e the exponent of the largest |b_i| (0 for b = 0, at most 1023), or of the largest
+   |r_i| when that is over 2^256 times b's (a first x far from the answer), so their dots neither underflow nor
+   overflow at extreme scales of b or x: r is scaled in place, u gets the scaled b, the return is 2^e.
    The largest is taken block by block (a maximum does not depend on the order). */
 static inline double mk_unit_(const double *b, double *r, int n, double *u)
 {
@@ -332,6 +352,12 @@ static inline double mk_unit_(const double *b, double *r, int n, double *u)
         mk_par_range(n, k, &i0, &i1), part[k] = mk_absmax_blk_(b, i0, i1);
     }
     for (long k = 0; k < nb; k++) big = fmax(big, part[k]);
+    const double rb = mk_absmax_blk_(r, 0, n);
+#if defined(MK_MUTATE) && MK_MUTATE == 1090
+    (void)rb; /* planted fault 1090: b's scale whatever r's */
+#else
+    if (big > 0 && isfinite(big) && rb > 0 && isfinite(rb) && ilogb(rb) - ilogb(big) > 256) big = rb; /* x far off: r's scale */
+#endif
     if (big > 0 && isfinite(big)) frexp(big, &e);
     if (e > 1023) e = 1023;
     MK_PAR_FOR_(n, i0, i1, mk_unit_blk_(b, r, u, e, i0, i1));
@@ -340,6 +366,12 @@ static inline double mk_unit_(const double *b, double *r, int n, double *u)
     e = 0;
 #endif
     return ldexp(1.0, e);
+}
+/* Both solvers reread b after updating x. Compare byte addresses without subtracting unrelated pointers. */
+static inline int mk_rhs_overlaps_(const double *b, const double *x, int n)
+{
+    uintptr_t ba = (uintptr_t)b, xa = (uintptr_t)x;
+    return (ba > xa ? ba - xa : xa - ba) < (size_t)n * sizeof *b;
 }
 static inline void mk_meanfree_(double *r, int n)
 {
@@ -361,9 +393,16 @@ static inline int mk_cg_run_(const mk_csr *A, const double *b, double *x, int pr
     int n = A->n, meanfree = precond & MK_PC_MEANFREE, kind = precond & 15, it = 0, ret = 1, last = 0;
     if (iters) *iters = 0;
     if (relres) *relres = NAN;
+    if (n == 0 && !(precond & ~31) && kind <= MK_PC_IC0) {
+        if (relres) *relres = 0;
+        return 0;
+    }
     mk_pc_ P = {0};
     if (M) kind = P.kind = MK_PC_USER_, P.fn = M, P.ctx = mctx;
     double *w = malloc(sizeof(double) * 4 * (size_t)n);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1169)
+    if (w && mk_rhs_overlaps_(b, x, n)) { free(w); return -1; }
+#endif
     /* bits past MK_PC_MEANFREE refused */
     if (!w || (precond & ~31) || (!M && mk_pc_build_(&P, A, kind))) { free(w); return -1; }
     double *r = w, *z = r + n, *p = z + n, *q = p + n, sc, bn, rn, rnp = 0;
@@ -371,13 +410,19 @@ static inline int mk_cg_run_(const mk_csr *A, const double *b, double *x, int pr
     for (int pass = 0;; pass++) {
         mk_csr_matvec(A, x, q);
         MK_PAR_FOR_(n, i0, i1, mk_sub_blk_(b, q, r, i0, i1));
-        if (meanfree) mk_meanfree_(r, n);
-        sc = mk_unit_(b, r, n, q), bn = sqrt(mk_dot_(q, q, n)), rn = sqrt(mk_dot_(r, r, n));
+#if defined(MK_MUTATE) && MK_MUTATE == 1092
+        if (meanfree) mk_meanfree_(r, n); /* planted fault 1092: the true residual measured mean-free */
+#endif
+        sc = mk_unit_(b, r, n, q), bn = mk_norm_(q, n), rn = mk_norm_(r, n);
         if (bn == 0) bn = 1;
         if (rn / bn <= tol) { ret = 0; break; }
         /* a restart that did not lower b - A x ends it */
-        if (last || it >= maxit || (pass && rn >= rnp)) { ret = 1; break; }
-        rnp = rn;
+        if (last || it >= maxit || (pass && rn / bn >= rnp)) { ret = 1; break; }
+        rnp = rn / bn;
+        if (meanfree) {
+            mk_meanfree_(r, n);
+            if (mk_norm_(r, n) == 0) { ret = 1; break; }
+        }
         if (mk_pc_apply_(&P, n, r, z)) { ret = -1; break; }
         if (meanfree) mk_meanfree_(z, n);
         memcpy(p, z, sizeof *p * (size_t)n);
@@ -395,7 +440,7 @@ static inline int mk_cg_run_(const mk_csr *A, const double *b, double *x, int pr
                 mk_meanfree_(r, n);
                 rr = mk_dot_(r, r, n);
             } else MK_PAR_SUM_(n, i0, i1, mk_cg_xrr_blk_(x, r, p, q, a * sc, a, i0, i1), rr);
-            rn = sqrt(rr);
+            rn = rr >= DBL_MIN && isfinite(rr) ? sqrt(rr) : mk_norm_(r, n);
             it++;
             if (rn / bn <= tol) { ret = 0; break; }
             const double *zz = z;
@@ -489,18 +534,25 @@ static inline int mk_bicgstab_run_(const mk_csr *A, const double *b, double *x, 
     if (relres) *relres = NAN;
     mk_pc_ P = {0};
     if ((precond & 15) == MK_PC_IC0 || (precond & ~15)) return -1; /* IC(0), MK_PC_MEANFREE and any higher bit */
+    if (n == 0 && (precond & 15) <= MK_PC_BJACOBI3) {
+        if (relres) *relres = 0;
+        return 0;
+    }
     if (M) P.kind = MK_PC_USER_, P.fn = M, P.ctx = mctx;
     double *w = malloc(sizeof(double) * 8 * (size_t)n);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1170)
+    if (w && mk_rhs_overlaps_(b, x, n)) { free(w); return -1; }
+#endif
     if (!w || (!M && mk_pc_build_(&P, A, precond & 15))) { free(w); return -1; }
     double *r = w, *r0 = r + n, *p = r0 + n, *v = p + n, *s = v + n, *t = s + n, *ph = t + n, *sh = ph + n, sc, bn, rn, rnp = 0;
     for (int pass = 0;; pass++) { /* a pass, as mk_cg's */
         mk_csr_matvec(A, x, v);
         MK_PAR_FOR_(n, i0, i1, mk_sub_blk_(b, v, r, i0, i1));
-        sc = mk_unit_(b, r, n, s), bn = sqrt(mk_dot_(s, s, n)), rn = sqrt(mk_dot_(r, r, n));
+        sc = mk_unit_(b, r, n, s), bn = mk_norm_(s, n), rn = mk_norm_(r, n);
         if (bn == 0) bn = 1;
         if (rn / bn <= tol) { ret = 0; break; }
-        if (last || it >= maxit || (pass && rn >= rnp)) { ret = 1; break; } /* as mk_cg's */
-        rnp = rn;
+        if (last || it >= maxit || (pass && rn / bn >= rnp)) { ret = 1; break; } /* as mk_cg's */
+        rnp = rn / bn;
         double rho = 1, alpha = 1, om = 1;
         MK_PAR_FOR_(n, i0, i1, mk_bi_start_blk_(r, r0, p, v, i0, i1));
         const int it0 = it;
@@ -518,7 +570,7 @@ static inline int mk_bicgstab_run_(const mk_csr *A, const double *b, double *x, 
             alpha = rho / r0v;
             MK_PAR_FOR_(n, i0, i1, mk_bi_s_blk_(r, v, alpha, s, i0, i1));
             it++;
-            double sn = sqrt(mk_dot_(s, s, n));
+            double sn = mk_norm_(s, n);
             if (sn / bn <= tol) {
                 MK_PAR_FOR_(n, i0, i1, mk_bi_x_blk_(x, ph, alpha * sc, i0, i1));
                 rn = sn, ret = 0;
@@ -534,7 +586,7 @@ static inline int mk_bicgstab_run_(const mk_csr *A, const double *b, double *x, 
 #else
             MK_PAR_FOR_(n, i0, i1, mk_bi_xr_blk_(x, r, ph, sh, s, t, alpha * sc, om * sc, om, i0, i1));
 #endif
-            rn = sqrt(mk_dot_(r, r, n));
+            rn = mk_norm_(r, n);
             if (!isfinite(rn)) { ret = -1; break; }
             if (rn / bn <= tol) ret = 0;
         }

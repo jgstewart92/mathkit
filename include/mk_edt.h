@@ -1,7 +1,7 @@
 /* mathkit: the squared Euclidean distance transform of a float grid, in place (Felzenszwalb and Huttenlocher 2012: the
    lower envelope of parabolas along each axis, separable). Single precision with breakpoints in double, every step in
-   one fixed order: it is the CPU form of b580kit's bk_edt3, and the two give the same distances bit for bit once the
-   card takes its breakpoints in double too. A grid point's value is 0 at a source
+   one fixed order. GPU parity with b580kit's bk_edt3 is NOT VERIFIED for this breakpoint correction.
+   A grid point's value is 0 at a source
    and a large finite value elsewhere (MK_EDT_FAR, 1e20, is the convention); the result is, per point, the least over
    sources of the squared distance in grid steps plus the source's value. Needs -ffp-contract=off and FLT_EVAL_METHOD 0
    (x86-64, aarch64). Threads (mk_par.h, with -fopenmp): lines are independent, so the grid is the same bit for bit at
@@ -19,9 +19,9 @@
                        halfway between the centres of an inside and an outside point. -INFINITY inside and +INFINITY outside
                        when the grid has no point of the other kind.
 
-   Exactness: each breakpoint's g + q^2 is taken in double on every line (in float it rounds once it passes 2^24,
-   which a later pass reaches whenever the grid's diagonal passes 4096, though every side is under it), and a line
-   longer than 4096 also takes its results in double, each rounded to float once (the GPU kit's form, the same bytes).
+   Exactness: each breakpoint is formed in double as (q + v)/2 + (g[q] - g[v])/(2(q - v)), without subtracting
+   rounded squares of large indices, and a line
+   longer than 4096 also takes its results in double, each rounded to float once.
    With sources at 0, every result under 2^24 is the exact least squared distance, in one, two or three dimensions;
    past 2^24, each pass's result is the nearest float to that pass's exact value. A grid with no source keeps
    MK_EDT_FAR at every point (sides under 2^21). Each grid call returns 0, or -1 for a bad argument (a negative side, a
@@ -40,8 +40,17 @@
 
 #define MK_EDT_FAR 1e20f /* the value of a point that is not a source */
 
+static inline double mk_edt_bound_(const float *g, int q, int vk)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 620
+    return ((g[q] + (float)q * q) - (g[vk] + (float)vk * vk)) / (2.0f * q - 2.0f * vk);
+#else
+    return 0.5 * ((double)q + vk) + ((double)g[q] - (double)g[vk]) / (2.0 * ((double)q - vk));
+#endif
+}
 /* the lower envelope of one line g[0 .. n-1] (n >= 1) and its distances into d (d may not be g); src (n ints, or NULL)
-   takes the source each point's distance came from. Scratch: v n ints, z n + 1 floats. */
+   takes the source each point's distance came from. Scratch: v n ints, z n + 1 floats. Recompute bounds for decisions
+   in double, so the public float scratch does not round a crossing onto an integer query. */
 static inline void mk_edt_line_(const float *g, float *d, int n, int *v, float *z, int *src)
 {
     int k = 0;
@@ -50,28 +59,30 @@ static inline void mk_edt_line_(const float *g, float *d, int n, int *v, float *
 #else
     const int wide = n > 4096;
 #endif
-    v[0] = 0, z[0] = -1e30f, z[1] = 1e30f;
+    v[0] = 0, z[0] = -INFINITY, z[1] = INFINITY;
     for (int q = 1; q < n; q++) {
-        float s;
+        double s;
         for (;;) {
             const int vk = v[k];
-#if defined(MK_MUTATE) && MK_MUTATE == 620
-            s = ((g[q] + (float)q * q) - (g[vk] + (float)vk * vk)) / (2.0f * q - 2.0f * vk); /* planted fault: float breakpoints */
-#else
-            s = (float)((((double)g[q] + (double)q * q) - ((double)g[vk] + (double)vk * vk)) / (2.0 * q - 2.0 * vk));
-#endif
-            if (s <= z[k] && k > 0) k--;
+            s = mk_edt_bound_(g, q, vk);
+            if (k > 0 && s <= mk_edt_bound_(g, vk, v[k - 1])) k--;
             else break;
         }
-        if (s <= z[k]) {
-            v[k] = q, z[k] = -1e30f, z[k + 1] = 1e30f;
-            continue;
-        }
-        k++, v[k] = q, z[k] = s, z[k + 1] = 1e30f;
+        k++, v[k] = q, z[k] = (float)s, z[k + 1] = INFINITY;
     }
+    const int last = k;
     k = 0;
+    double bound = k < last ? mk_edt_bound_(g, v[k + 1], v[k]) : (double)INFINITY;
     for (int q = 0; q < n; q++) {
-        while (z[k + 1] < q) k++;
+#if defined(MK_MUTATE) && MK_MUTATE == 1055
+        (void)bound;
+        while (z[k + 1] < q) k++; /* planted fault 1055: the walk on the float breakpoints */
+#else
+        while (bound < (double)q) {
+            k++;
+            bound = k < last ? mk_edt_bound_(g, v[k + 1], v[k]) : (double)INFINITY;
+        }
+#endif
 #if defined(MK_MUTATE) && MK_MUTATE == 455
         d[q] = (!wide ? (float)(q - v[k]) * (q - v[k]) + g[v[k]] : (float)((double)(q - v[k]) * (q - v[k]) + (double)g[v[k]])) + (q == n / 2 ? 1.0f : 0.0f); /* planted fault: one more mid-line */
 #else

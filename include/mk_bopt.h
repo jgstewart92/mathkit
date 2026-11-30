@@ -35,7 +35,8 @@
    model there is above its value at the Cauchy point (a test beyond Morales and Nocedal's: a projection can undo the
    Cauchy point's progress, leaving g.d at rounding); a strong-Wolfe search (c1 1e-4, c2
    0.9, safeguarded cubic interpolation, as mk_lbfgs's) along the line to that point, its longest step the box's edge;
-   from an empty memory a first step of length min(|d|, 1). A pair (s, y) is kept when the cosine of s and y is over
+   from an empty memory a first step of length min(|d|, 1). It takes the best sufficient-decrease step if zoom stops
+   short of the curvature condition. A pair (s, y) is kept when the cosine of s and y is over
    1e-12 and s.y >= DBL_MIN, as in mk_lbfgs; theta = y.y / s.y of the newest. A variable held at a bound through a step
    (s_i = 0 there) gives that pair y_i = 0, so the changes of its gradient, which the bound absorbs, do not enter theta
    or the curvature of the free variables. Directions and the path are scaled by powers of two, so gradients to about
@@ -580,11 +581,15 @@ static inline double mk_lbb_eval_(mk_fgfn fg, void *ctx, int n, const double *x,
     const double f = fg(xn, gn, ctx);
     (*ev)++;
     *slope = mk_lbb_dot_(gn, d, n);
-    return f;
+#if defined(MK_MUTATE) && MK_MUTATE == 1139
+    return f; /* planted fault: a nonfinite slope can accept a step at the bound */
+#else
+    return isfinite(*slope) ? f : (double)NAN;
+#endif
 }
 /* mk_opt.h's strong-Wolfe search (c1 1e-4, c2 0.9; Nocedal and Wright 2006, Algorithms 3.5 and 3.6), its steps at most
-   amax: a step that reaches amax still going down with sufficient decrease is taken. 0 found (xn, gn, *fn hold it), -1
-   not. */
+   amax: a step that reaches amax still going down with sufficient decrease is taken. 0 for either condition, 1 for a
+   sufficient-decrease-only step (xn, gn, *fn hold it), -1 for no step. */
 static inline int mk_lbb_search_(mk_fgfn fg, void *ctx, int n, const double *x, double f0, double s0, const double *d, double a1, double amax,
                                  const double *l, const double *h, double *xn, double *gn, double *fn, long *ev)
 {
@@ -622,7 +627,11 @@ static inline int mk_lbb_search_(mk_fgfn fg, void *ctx, int n, const double *x, 
     if (lo > 0 && flo < f0) {
         double s;
         *fn = mk_lbb_eval_(fg, ctx, n, x, d, lo, l, h, xn, gn, &s, ev);
-        return 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 1140
+        return 0; /* planted fault: report the sufficient-decrease fallback as a Wolfe step */
+#else
+        return 1;
+#endif
     }
     return -1;
 }
@@ -697,7 +706,11 @@ static inline double mk_lbb_run_(mk_fgfn fg, void *ctx, int n, double *x, const 
         if (amax < sc) amax = sc; /* xn is in the box: rounding only */
         const double a1 = q.k ? sc : fmin(sc, 1 / sqrt(dn)); /* from an empty memory, a step of length min(|d|, 1) */
         double fnew;
-        if (mk_lbb_search_(fg, ctx, n, x, f, s0, d, a1, amax, l, h, xn, gn, &fnew, &ev)) {
+        int search = mk_lbb_search_(fg, ctx, n, x, f, s0, d, a1, amax, l, h, xn, gn, &fnew, &ev);
+#if defined(MK_MUTATE) && MK_MUTATE == 1141
+        if (search == 1) search = -1; /* planted fault: discard the sufficient-decrease fallback */
+#endif
+        if (search < 0) {
             if (q.k) { q.k = 0, q.theta = 1; continue; }
             /* the projected gradient's step with theta 1 far out of scale (|g| past 2^30 |x|): the model rescaled once */
             const double t0 = mk_lbb_theta0_(n, x, g, l, h);

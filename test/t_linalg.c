@@ -54,8 +54,40 @@ static void ls_case(const char *path, double *ret, double *own, double *xmax)
     *own = (double)sqrtl(r);
     free(A), free(b), free(a2), free(b2);
 }
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    double a[4] = {1, 0, 0, 1}, b[2] = {NAN, 1}, x[2];
+    CHECK(mk_lstsq(a, 2, 2, b, x) == -1, "mk_lstsq with a NaN in b: -1");
+    a[0] = 1, b[0] = 0x1p1023;
+    double r = mk_lstsq(a, 1, 1, b, x);
+    CHECK(r == 0 && x[0] == 0x1p1023, "mk_lstsq, 1 x = 2^1023: x %a, residual %.17g (0)", x[0], r);
+    a[0] = 1, a[1] = 0, b[0] = 0, b[1] = 1e200;
+    r = mk_lstsq(a, 2, 1, b, x);
+    CHECK(isfinite(r) && fabs(r / 1e200 - 1) < 1e-14, "mk_lstsq, (1, 0) x = (0, 1e200): residual %.17g (1e200, its square past the range)", r);
+    a[0] = 1e-200, b[0] = 1e200;
+    CHECK(mk_lstsq(a, 1, 1, b, x) == -1, "mk_lstsq, 1e-200 x = 1e200: -1 (x past the range)");
+    a[0] = 0x0.7p-1022, b[0] = 0x1.dp-1019;
+    r = mk_lstsq(a, 1, 1, b, x);
+    CHECK(r == 0 && x[0] == 0x1.0924924924925p+5, "mk_lstsq, a subnormal a and a small b: x %a (b / a, 0x1.0924924924925p+5), residual %.17g (0)", x[0], r);
+    a[0] = b[0] = DBL_TRUE_MIN;
+    r = mk_lstsq(a, 1, 1, b, x);
+    CHECK(r == 0 && x[0] == 1, "mk_lstsq, 2^-1074 x = 2^-1074: x %a (1), residual %a (0)", x[0], r);
+    a[0] = DBL_TRUE_MIN, b[0] = DBL_MIN;
+    r = mk_lstsq(a, 1, 1, b, x);
+    CHECK(r == 0 && x[0] == 0x1p52, "mk_lstsq, 2^-1074 x = 2^-1022: x %a (2^52), residual %a (0)", x[0], r);
+    a[0] = b[0] = DBL_MAX;
+    r = mk_lstsq(a, 1, 1, b, x);
+    CHECK(r == 0 && x[0] == 1, "mk_lstsq, DBL_MAX x = DBL_MAX: x %a (1), residual %a (0)", x[0], r);
+
+}
 int main(void)
 {
+    CHECK(system("sh test/docs.sh thomas") == 0, "Thomas factorization documents the pivot threshold");
     /* a zero first pivot: solvable only with row exchanges */
     double A[9] = {0, 2, 1, 1, 1, 1, 2, 1, 3}, LU[9], b[3] = {5, 4, 7}, x[3];
     int piv[3];
@@ -335,5 +367,6 @@ int main(void)
         const int e3 = mk_tridiag(2, ea, eb, ec, ed, ed), e4 = mk_tridiag_lu(2, ea, (double[2]){1, 1}, ec, el);
         CHECK(e1 == -1 && e2 == -1 && e3 == 0 && e4 == 0, "tridiag and tridiag_lu refuse a pivot of exactly 2^-52 of its row (%d, %d) and take one just over it (%d, %d)", e1, e2, e3, e4);
     }
+    range_rows();
     return wrong;
 }

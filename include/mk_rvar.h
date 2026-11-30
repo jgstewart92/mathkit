@@ -12,7 +12,7 @@
                                  1 up, 3.0 to 3.1 under 1.
    mk_rvar_gamma_log(g, shape)   the log of a Gamma(shape, 1) draw, the same words as mk_rvar_gamma: for small shapes,
                                  whose draws fall under the smallest double (shape 0.001: about half of them), the log
-                                 stays finite.
+                                 stays finite while its magnitude is representable; smaller shapes can give -inf.
    mk_rvar_beta(g, a, b)         X / (X + Y), X Gamma(a) drawn first, then Y Gamma(b); through their logs when a or b is
                                  under 1, so that two underflowed draws do not give 0 / 0.
    mk_rvar_dirichlet(g, alpha, k, x)
@@ -41,8 +41,10 @@
 #ifndef MK_RVAR_H
 #define MK_RVAR_H
 #include "mk_rng.h"
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 /* an exponential draw with the given rate (mean 1 / rate): one word */
 static inline double mk_rvar_exp(mk_rng *g, double rate)
@@ -82,7 +84,14 @@ static inline double mk_rvar_gamma(mk_rng *g, double shape, double scale)
 #if defined(MK_MUTATE) && MK_MUTATE == 583
     return y * pow(u, shape) * scale; /* planted fault: u^shape for u^(1 / shape) */
 #else
-    return y * pow(u, 1 / shape) * scale;
+    const double p = pow(u, 1 / shape);
+#if defined(MK_MUTATE) && MK_MUTATE == 1086
+    if (0) /* planted fault 1086: u^(1 / shape) under the range */
+#else
+    if (p < DBL_MIN && scale > 1)
+#endif
+        return (double)expl(logl(y) + logl(scale) + logl(u) / shape);
+    return y * p * scale;
 #endif
 }
 /* the log of a Gamma(shape, 1) draw; the same words as mk_rvar_gamma(g, shape, 1) */
@@ -98,6 +107,14 @@ static inline double mk_rvar_gamma_log(mk_rng *g, double shape)
 #endif
 }
 
+/* Wider logs keep relative draws when a positive double shape has a log outside the double range. */
+static inline long double mk_rvar_gamma_log_wide_(mk_rng *g, double shape)
+{
+    if (shape >= 1) return logl(mk_rvar_mt_(g, shape));
+    const double y = mk_rvar_mt_(g, shape + 1), u = mk_rng_u01(g);
+    return logl(y) + logl(u) / shape;
+}
+
 /* a Beta(a, b) draw, a and b positive and finite */
 static inline double mk_rvar_beta(mk_rng *g, double a, double b)
 {
@@ -107,8 +124,20 @@ static inline double mk_rvar_beta(mk_rng *g, double a, double b)
 #if defined(MK_MUTATE) && MK_MUTATE == 584
         return y / (x + y); /* planted fault: the other share */
 #else
-        return x / (x + y);
+#if defined(MK_MUTATE) && MK_MUTATE == 1084
+        return x / (x + y); /* planted fault 1084: X + Y past the range */
+#else
+        return isfinite(x + y) ? x / (x + y) : (x > y ? 1 / (1 + y / x) : (x / y) / (1 + x / y));
 #endif
+#endif
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 1085
+    if (0) { /* planted fault 1085: logs past the range of double */
+#else
+    if (a < DBL_MIN || b < DBL_MIN) {
+#endif
+        const long double lx = mk_rvar_gamma_log_wide_(g, a), ly = mk_rvar_gamma_log_wide_(g, b), t = ly - lx;
+        return t > 0 ? (double)(expl(-t) / (1 + expl(-t))) : (double)(1 / (1 + expl(t)));
     }
     const double lx = mk_rvar_gamma_log(g, a), ly = mk_rvar_gamma_log(g, b), t = ly - lx;
 #if defined(MK_MUTATE) && MK_MUTATE == 584
@@ -119,17 +148,25 @@ static inline double mk_rvar_beta(mk_rng *g, double a, double b)
 }
 
 /* a Dirichlet(alpha[0..k-1]) draw into x[k], k >= 1, every alpha positive and finite. 0, or -1 for a bad argument (no
-   word taken, x untouched). */
+   word taken, x untouched) or no memory for the wider log path. */
 static inline int mk_rvar_dirichlet(mk_rng *g, const double *alpha, int k, double *x)
 {
     if (k < 1 || !alpha || !x) return -1;
-    int small = 0;
+    int small = 0, wide = 0;
     for (int i = 0; i < k; i++) {
         if (!(alpha[i] > 0 && alpha[i] < (double)INFINITY)) return -1;
         small |= alpha[i] < 1;
+        wide |= alpha[i] < DBL_MIN;
     }
     mk_sum s = {0, 0};
-    if (!small) {
+    if (wide) {
+        long double *l = malloc(sizeof *l * (size_t)k);
+        if (!l) return -1;
+        long double m = -INFINITY;
+        for (int i = 0; i < k; i++) l[i] = mk_rvar_gamma_log_wide_(g, alpha[i]), m = fmaxl(m, l[i]);
+        for (int i = 0; i < k; i++) x[i] = (double)expl(l[i] - m);
+        free(l);
+    } else if (!small) {
         for (int i = 0; i < k; i++) x[i] = mk_rvar_mt_(g, alpha[i]);
     } else {
         double m = -INFINITY;
@@ -142,7 +179,14 @@ static inline int mk_rvar_dirichlet(mk_rng *g, const double *alpha, int k, doubl
 #else
     for (int i = 0; i < k; i++) mk_sum_add(&s, x[i]);
 #endif
-    const double t = mk_sum_value(&s);
+    double t = mk_sum_value(&s);
+    if (!isfinite(t)) {
+        double m = 0;
+        for (int i = 0; i < k; i++) m = fmax(m, x[i]);
+        s = (mk_sum){0, 0};
+        for (int i = 0; i < k; i++) x[i] /= m, mk_sum_add(&s, x[i]);
+        t = mk_sum_value(&s);
+    }
     for (int i = 0; i < k; i++) x[i] /= t;
     return 0;
 }

@@ -14,14 +14,18 @@
    the weights summing to 2 within 1.8e-15. */
 static inline int mk_gauss_legendre(int n, double *x, double *w)
 {
-    if (n < 1 || n > (1 << 30)) return -1; /* 2 * k - 1 and (n + 1) / 2 stay inside an int */
+    if (n < 1 || n > (1 << 30)) return -1; /* k + (k - 1) and (n + 1) / 2 stay inside an int */
     for (int i = 0; i < (n + 1) / 2; i++) {
         double z = cos(MK_QUAD_PI * (i + 0.75) / (n + 0.5)), dp = 0;
         int ok = 0;
         for (int it = 0; it < 100; it++) {
             double p0 = 1, p1 = z;
             for (int k = 2; k <= n; k++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1151
                 double p2 = ((2 * k - 1) * z * p1 - (k - 1) * p0) / k;
+#else
+                double p2 = ((k + (k - 1)) * z * p1 - (k - 1) * p0) / k;
+#endif
                 p0 = p1, p1 = p2;
             }
             if (n == 1) p0 = 1, p1 = z;
@@ -33,7 +37,11 @@ static inline int mk_gauss_legendre(int n, double *x, double *w)
         if (!ok && fabs(z) > 1e-15) return -1;
         double p0 = 1, p1 = z;
         for (int k = 2; k <= n; k++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 1152
             double p2 = ((2 * k - 1) * z * p1 - (k - 1) * p0) / k;
+#else
+            double p2 = ((k + (k - 1)) * z * p1 - (k - 1) * p0) / k;
+#endif
             p0 = p1, p1 = p2;
         }
         dp = n * (z * p1 - p0) / (z * z - 1);
@@ -65,16 +73,33 @@ typedef double (*mk_qfn)(double x, void *ctx);
 /* one Gauss-Kronrod 7-15 pass on [a, b]: the Kronrod value, *err = |Kronrod - Gauss| */
 static inline double mk_gk15(mk_qfn f, void *ctx, double a, double b, double *err)
 {
-    double c = 0.5 * (a + b), h = 0.5 * (b - a), fc = f(c, ctx);
+    double c = 0.5 * (a + b), h = 0.5 * (b - a), fc = f(c, ctx), fv[15];
+    fv[14] = fc;
     double k = fc * mk_gk15_wk_[7], g = fc * mk_gk15_wg_[3];
     for (int j = 0; j < 7; j++) {
-        double dx = h * mk_gk15_x_[j], s = f(c - dx, ctx) + f(c + dx, ctx);
+        double dx = h * mk_gk15_x_[j];
+        fv[2 * j] = f(c - dx, ctx), fv[2 * j + 1] = f(c + dx, ctx);
+        double s = fv[2 * j] + fv[2 * j + 1];
         k += mk_gk15_wk_[j] * s;
 #if defined(MK_MUTATE) && MK_MUTATE == 112
         if (j % 2 == 1) g += mk_gk15_wg_[j / 2] * s * 1.001; /* planted fault: a wrong Gauss value, so a wrong error */
 #else
         if (j % 2 == 1) g += mk_gk15_wg_[j / 2] * s;
 #endif
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 1077
+    if (0) { /* planted fault 1077: the sums past the range kept */
+#else
+    if (!isfinite(k) || !isfinite(g)) {
+#endif
+        long double kl = (long double)fc * mk_gk15_wk_[7], gl = (long double)fc * mk_gk15_wg_[3];
+        for (int j = 0; j < 7; j++) {
+            long double v = (long double)fv[2 * j] + fv[2 * j + 1];
+            kl += mk_gk15_wk_[j] * v;
+            if (j % 2 == 1) gl += mk_gk15_wg_[j / 2] * v;
+        }
+        if (err) *err = (double)fabsl((kl - gl) * h);
+        return (double)(kl * h);
     }
     if (err) *err = fabs((k - g) * h);
     return k * h;
@@ -99,10 +124,22 @@ static inline double mk_quad_adapt(mk_qfn f, void *ctx, double a, double b, doub
         int w = 0;
         tot = 0, et = 0;
         for (int i = 0; i < m; i++) { tot += iv[4 * i + 2], et += iv[4 * i + 3]; if (iv[4 * i + 3] > iv[4 * w + 3]) w = i; }
+#if defined(MK_MUTATE) && MK_MUTATE == 1078
         if (et <= fmax(abstol, reltol * fabs(tot))) { st = 0; break; }
+#else
+        if (isfinite(tot) && isfinite(et) && et <= fmax(abstol, reltol * fabs(tot))) { st = 0; break; }
+#endif
         if (m >= maxint) break;
         double l = iv[4 * w], r = iv[4 * w + 1], c = 0.5 * (l + r), e1, e2;
+#if defined(MK_MUTATE) && MK_MUTATE == 1005
+        if (c == l || c == r || !(c - 0.5 * (r - l) * mk_gk15_x_[0] > l)) break; /* planted fault 1005: one orientation */
+#else
+        if (c == l || c == r || !(r > l ? c - 0.5 * (r - l) * mk_gk15_x_[0] > l : c - 0.5 * (r - l) * mk_gk15_x_[0] < l)) break; /* either orientation */
+#endif
         double v1 = mk_gk15(f, ctx, l, c, &e1), v2 = mk_gk15(f, ctx, c, r, &e2);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 1078) /* planted fault 1078: a child past the range taken */
+        if (!isfinite(v1) || !isfinite(v2) || !isfinite(e1) || !isfinite(e2)) break;
+#endif
         iv[4 * w] = l, iv[4 * w + 1] = c, iv[4 * w + 2] = v1, iv[4 * w + 3] = e1;
         iv[4 * m] = c, iv[4 * m + 1] = r, iv[4 * m + 2] = v2, iv[4 * m + 3] = e2;
         m++;

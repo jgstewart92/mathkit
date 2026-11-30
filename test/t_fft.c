@@ -91,6 +91,20 @@ static double root_ulps(double complex v, long long j, long long n)
     return worst;
 }
 
+#include <float.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+static void range_rows(void)
+{
+    double complex a[4] = {-0x1p1022, 0x1p1023, 0x1p1023, 0}, work[4]; /* n 3 of 4: gcc's bounds analysis reads the n 4 path */
+    mk_fftm fm;
+    int ok = mk_fftm_plan(&fm, 3) == 0;
+    if (ok) mk_fftm_c(&fm, a, work, 0), mk_fftm_free(&fm);
+    for (int i = 0; i < 3; i++) ok &= creal(a[i]) == (i ? -0x1.8p1023 : 0x1.8p1023) && cimag(a[i]) == 0;
+    CHECK(ok, "mk_fftm, n 3, of (-2^1022, 2^1023, 2^1023): (1.5, -1.5, -1.5) 2^1023 exactly, its radix-3 sums past the range taken scaled: %a %a %a", creal(a[0]), creal(a[1]), creal(a[2]));
+}
 int main(void)
 {
     enum { N = 64 };
@@ -278,5 +292,6 @@ int main(void)
         CHECK(mk_fftm_plan(&bad, 0) == -1 && mk_fftm_plan(&bad, -3) == -1 && mk_fftm_plan(&bad, (1 << 29) + 1) == -1 && bad.n == 0,
               "mk_fftm_plan refuses n 0, -3 and 2^29 + 1");
     }
+    range_rows();
     return wrong;
 }
