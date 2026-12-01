@@ -16,7 +16,10 @@
    takes the band's value and one inside test for the whole brick (no surface crosses it), for the source and for each
    obstacle; along a row a node's inside state is the node before's when that one lay over h (1 + 1e-6) from every
    triangle (the step between them cannot reach the surface, and the node is not within rounding of it). A node on the surface (Fs 0) is inside where its sign test says so.
-   Surface: mk_mtet on each tile (in lattice units, so neighbouring tiles' vertices on their shared faces are the same
+   Surface: opts.snap 0 selects mk_mtet. MK_REFIT_SNAP_EXACT interpolates without snapping. At roundoff scale, a zero-length ray hit confirms an on-face distance of zero.
+   A positive fraction below 0.5 uses mk_mtet_snap with two layers of field samples beyond each tile.
+   With either option, gap_h may be 0 for a physical clearance. The checker and delivery require max(gap, gap_ok)
+   and extend reach to cover it. Contact or a singular build has its own status. Extraction on each tile (in lattice units, so neighbouring tiles' vertices on their shared faces are the same
    bits), the tiles joined in their order (the same mesh at any thread count) and welded by position; then pieces of
    volume under vmin dropped and inward pieces (voids) dropped unless keep_voids; then mk_decimate (dist dec_h h).
    Contact: mk_refit_check, the same test the retry loop and the caller's delivery use: per obstacle whose box lies
@@ -27,10 +30,9 @@
    builds. With a target volume the part grows (Fs - g) into free room toward it, g from 0 to grow_max; of the clear
    builds the largest at most the target is kept (none grows past it, but one without growth may already be).
    Closed or open is the caller's flag on each obstacle, and must be decided on the mesh as given: an edge used once (or
-   three times) makes a mesh open. Welding equal positions first pinches a closed mesh with two vertices at one point
-   (two branches of a nerve that touch) into one with edges used four times, and an obstacle wrongly read as open loses
-   its inside: a part can then be built, and pass the check, lying inside it (in one anatomical model 34 of its 2,359
-   parts, most of them nerves, read open that way). mk_refit_open_edges counts edge uses on the mesh as given.
+   three times) makes a mesh open. Welding equal positions first can pinch a closed mesh with two coincident
+   vertices into one with edges used four times. An obstacle incorrectly marked open loses its inside. A
+   part entirely inside it can then pass the check. mk_refit_open_edges counts edge uses on the mesh as given.
    Grid size: h is hmin, raised by 7 % steps until the band's nodes, about A (2 V / A + 8 h) / (2 h^3) for area A and
    closed volume V, fit in nact; or the caller's h. The surface's edges therefore follow the budget, not the part.
    Target edge (opt-in; edge 0, the default, leaves everything above as it is): edge > 0 is the caller's edge E;
@@ -48,8 +50,8 @@
    past its bound). Where dist binds, the result stops short of E: near a neighbour an edge on a surface of radius R is
    about sqrt(8 R dist) at most.
    Threads (with -fopenmp): the tiles, the inside test of tile centres, the checker's loops and the target edge's
-   distance check; the result is the same bytes at any thread count. Single tile memory: (MK_REFIT_TILE + 1)^3 floats a
-   thread.
+   distance check; the result is the same bytes at any thread count. The tile field per thread uses (MK_REFIT_TILE + 1)^3 floats by default, or (MK_REFIT_TILE + 5)^3
+   floats and a byte per sample when using the linear crossings.
    Every MADE UP default is mk_refit_defaults'; each is a choice, not a measured or derived value. */
 #ifndef MK_REFIT_H
 #define MK_REFIT_H
@@ -67,6 +69,13 @@ enum { MK_REFIT_PARITY = 0, MK_REFIT_UNION = 1 };
 /* status: clear; in contact after every try; not closed or crossing itself (or no volume); nothing left */
 enum { MK_REFIT_OK = 0, MK_REFIT_CONTACT = 1, MK_REFIT_BAD = 2, MK_REFIT_EMPTY = 3 };
 enum { MK_REFIT_TILE = 64 };
+/* One layer decides the shared nodes' signs. A cancelled all-zero face also needs the
+   opposite node in the next tile and that node's incident edges. */
+#if defined(MK_MUTATE) && MK_MUTATE == 2571
+enum { MK_REFIT_SNAP_HALO_ = 1 };
+#else
+enum { MK_REFIT_SNAP_HALO_ = 2 };
+#endif
 
 typedef struct {
     double h;        /* > 0: the lattice spacing, no budget */
@@ -76,7 +85,7 @@ typedef struct {
     double shell_h;
     double thin;     /* a closed piece thinner than this (2 V / A) gets a shell of h */
     double gap;      /* the clearance built: gap + gap_h h */
-    double gap_h;
+    double gap_h;    /* may be 0 for a clearance independent of lattice spacing */
     double gap_ok;   /* the checker's least gap */
     double gap_step; /* added to the gap after a try in contact */
     double reach;    /* obstacles within this of the part's box are checked; distances beyond it are not measured */
@@ -98,9 +107,16 @@ typedef struct {
     double edge_dist;   /* toward E: mk_decimate's dist edge_dist E (0: none) */
     double edge_long;   /* no edge over edge_long E, in the build's own decimation as well (0: none) */
     double edge_margin; /* a result in contact made again at dist edge_margin times the build's least gap over gap_ok */
+    double snap;        /* 0: held crossings; MK_REFIT_SNAP_EXACT: unchanged field; 0 < snap < 0.5: node snap fraction */
 } mk_refit_opts;
 /* opts.edge: the edge from the part itself (see the top) */
 enum { MK_REFIT_EDGE_PART = -1 };
+enum { MK_REFIT_SNAP_EXACT = -1 };
+#if defined(MK_MUTATE) && MK_MUTATE == 2576
+static inline int mk_refit_snap_valid_(double snap) { return snap == MK_REFIT_SNAP_EXACT || (snap >= 0 && snap <= 0.5); }
+#else
+static inline int mk_refit_snap_valid_(double snap) { return snap == MK_REFIT_SNAP_EXACT || (snap >= 0 && snap < 0.5); }
+#endif
 
 /* Defaults for a mesh in which one millimetre is mm units (metres: 1e-3). All MADE UP: hmin 0.08 mm, nact 14e6, shell
    0.15 mm and 1.2, thin 1 mm, gap 0.07 mm + 0.6 h, gap_ok 0.05 mm, gap_step 0.05 mm, reach 2 mm, tries 3 (7 with a
@@ -134,7 +150,7 @@ static inline int mk_refit_obj_init(mk_refit_obj *m, const double *V, int nv, co
     if (!V || !T || nv < 1 || nt < 1) return -1;
     for (size_t q = 0; q < 3 * (size_t)nt; q++)
         if (T[q] < 0 || T[q] >= nv) return -1;
-    for (int k = 0; k < 3; k++) m->lo[k] = INFINITY, m->hi[k] = -INFINITY;
+    for (int k = 0; k < 3; k++) m->lo[k] = (double)INFINITY, m->hi[k] = -(double)INFINITY;
     for (size_t v = 0; v < (size_t)nv; v++)
         for (int k = 0; k < 3; k++) {
             const double x = V[3 * v + k];
@@ -276,7 +292,7 @@ static inline double mk_refit_segseg2_(const double *p1, const double *q1, const
 static inline double mk_refit_facegap2_(const double *VA, const int *X, const double *VB, const int *Y)
 {
     const double *A[3] = {VA + 3 * (size_t)X[0], VA + 3 * (size_t)X[1], VA + 3 * (size_t)X[2]}, *B[3] = {VB + 3 * (size_t)Y[0], VB + 3 * (size_t)Y[1], VB + 3 * (size_t)Y[2]};
-    double m = INFINITY, w[3], q[3];
+    double m = (double)INFINITY, w[3], q[3];
     for (int k = 0; k < 3; k++) {
         m = fmin(m, mk_closest_pt_tri(A[k], B[0], B[1], B[2], w, q)), m = fmin(m, mk_closest_pt_tri(B[k], A[0], A[1], A[2], w, q));
         for (int j = 0; j < 3; j++) m = fmin(m, mk_refit_segseg2_(A[k], A[(k + 1) % 3], B[j], B[(j + 1) % 3]));
@@ -294,10 +310,10 @@ static inline long mk_refit_cross_(const mk_refit_obj *a, const mk_refit_obj *b,
     MK_OMP_(omp parallel for schedule(dynamic, 1) if(nb > 1))
     for (long k = 0; k < nb; k++) {
         long i0, i1, c = 0;
-        double fm = INFINITY;
+        double fm = (double)INFINITY;
         int cap = 64, *buf = malloc(sizeof *buf * (size_t)cap);
         mk_par_range(n, k, &i0, &i1);
-        cnt[k] = 0, fmn[k] = INFINITY;
+        cnt[k] = 0, fmn[k] = (double)INFINITY;
         if (!buf) {
             MK_OMP_(omp atomic write)
             fail = 1;
@@ -337,6 +353,26 @@ static inline long mk_refit_cross_(const mk_refit_obj *a, const mk_refit_obj *b,
         for (long k = 0; k < nb; k++) *fg2 = fmin(*fg2, fmn[k]);
     return s;
 }
+/* The sampled field and subsequent decimation can undershoot the requested clearance.
+   Use the physical minimum in the face test, its broad phase, and the existing retries. */
+static inline const mk_refit_opts *mk_refit_clearance_(const mk_refit_opts *o, mk_refit_opts *effective)
+{
+    if (o->snap != 0) {
+        *effective = *o;
+#if defined(MK_MUTATE) && MK_MUTATE == 2573
+        effective->gap_ok = o->gap_ok;
+#elif defined(MK_MUTATE) && MK_MUTATE == 2575
+        effective->gap_ok = o->gap;
+#else
+        effective->gap_ok = fmax(o->gap, o->gap_ok);
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2574)
+        effective->reach = fmax(o->reach, effective->gap_ok);
+#endif
+        return effective;
+    }
+    return o;
+}
 /* The contact test of mesh a against mesh b (each from mk_refit_obj_init), under o's reach and gap_ok (o NULL:
    mk_refit_defaults in metres). Returns 1 in contact, 0 clear (or too far apart to test), -1 for bad arguments or no
    memory, with *r filled. "Inside" counts only against a closed mesh. */
@@ -348,6 +384,9 @@ static inline int mk_refit_check(const mk_refit_obj *a, const mk_refit_obj *b, c
     memset(r, 0, sizeof *r);
     r->gap = o->reach;
     if (!a || !b || !a->V || !b->V || !(o->reach >= 0) || !(o->gap_ok >= 0)) return -1;
+    if (!mk_refit_snap_valid_(o->snap) || (o->snap != 0 && !(o->gap >= 0 && isfinite(o->gap)))) return -1;
+    o = mk_refit_clearance_(o, &od);
+    r->gap = o->reach;
 #if defined(MK_MUTATE) && MK_MUTATE == 421
     for (int k = 0; k < 3; k++)
         if (b->lo[k] > a->hi[k] || a->lo[k] > b->hi[k]) return 0; /* 421: boxes apart by less than reach not tested */
@@ -504,7 +543,7 @@ static inline int mk_refit_src_init_(mk_refit_src_ *S, const double *V, int nv, 
     for (int c = 0; c < nc; c++) par[c] = S->cstart[c]; /* par reused: each piece's next slot */
     for (int t = 0; t < nt; t++) memcpy(S->Tc + 3 * (size_t)par[rank[S->flab[t]]]++, T + 3 * (size_t)t, 3 * sizeof *T);
     for (int c = 0; c < nc; c++)
-        for (int k = 0; k < 3; k++) S->cbox[c][k] = INFINITY, S->cbox[c][3 + k] = -INFINITY;
+        for (int k = 0; k < 3; k++) S->cbox[c][k] = (double)INFINITY, S->cbox[c][3 + k] = -(double)INFINITY;
     for (int v = 0; v < nv; v++) {
         if (S->vlab[v] < 0) continue; /* a vertex of no face */
         double *b = S->cbox[rank[S->vlab[v]]];
@@ -589,11 +628,32 @@ static inline double mk_refit_vol6_(const double *V, const int *T, int t, const 
     return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
 }
 
+/* Barycentric reconstruction can leave a tangential residual even at a grid node on a face.
+   At the scale of that roundoff, a zero-length ray hit distinguishes an on-face node from a real gap. */
+static inline double mk_refit_node_distance_(double d, double slack, const mk_bvh *b, int tri, const double p[3])
+{
+    if (d == 0 || d > slack) return d;
+#if defined(MK_MUTATE) && MK_MUTATE == 2577
+    (void)b; (void)tri; (void)p;
+    return 0; /* round a genuinely separated node onto the face as well */
+#else
+    for (int axis = 0; axis < 3; axis++) {
+        double dir[3] = {0,0,0}, at;
+        dir[axis] = 1;
+        const mk_ray ray = mk_ray_make(p,dir);
+        if (mk_ray_tri(&ray,mk_bvh_v_(b,tri,0),mk_bvh_v_(b,tri,1),mk_bvh_v_(b,tri,2),
+                       -DBL_TRUE_MIN,DBL_TRUE_MIN,&at,NULL)) return 0;
+    }
+    return d;
+#endif
+}
+
 /* one build: the field on the tiles, the surface, pieces, decimation; out empty when nothing is solid. -1: no memory */
 static inline int mk_refit_build_(const double *V, const int *T, int nt, const mk_refit_src_ *S, const mk_refit_obj *room, int nroom, const mk_refit_opts *o,
                                   const double *lo, const double *hi, double h, double gap, double grow, mk_gmesh *out, long *ntiles, long *nnodes, double *dropped)
 {
-    enum { TC = MK_REFIT_TILE, N1 = MK_REFIT_TILE + 1, NB = (MK_REFIT_TILE + 8) / 8 };
+    enum { TC = MK_REFIT_TILE, NB = (MK_REFIT_TILE + 8 + 2 * MK_REFIT_SNAP_HALO_) / 8 };
+    const int halo = o->snap == 0 ? 0 : MK_REFIT_SNAP_HALO_, N1 = TC + 1 + 2 * halo;
     memset(out, 0, sizeof *out);
     *ntiles = *nnodes = 0, *dropped = 0;
     /* hc: a node's inside state is carried to the next only from over hc off every triangle, so the next lies at least
@@ -604,6 +664,12 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
 #else
     const double band = 3 * h + gap + grow, pad = band + 2 * h, hc = h * (1 + 1e-6);
 #endif
+    double slack = 0;
+    if (o->snap == MK_REFIT_SNAP_EXACT) {
+        double scale = h;
+        for (int k = 0; k < 3; k++) scale = fmax(scale, fmax(fabs(lo[k]),fabs(hi[k])));
+        slack = 0x1p-49 * scale;
+    }
     long L0[3], Lt[3];
     for (int k = 0; k < 3; k++) {
         const double a = floor((lo[k] - pad) / h), b = ceil((hi[k] + pad) / h);
@@ -620,7 +686,7 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
     for (int t = 0; t < nt; t++) {
         long a[3], b[3];
         for (int k = 0; k < 3; k++) {
-            double x = INFINITY, y = -INFINITY;
+            double x = (double)INFINITY, y = -(double)INFINITY;
             for (int j = 0; j < 3; j++) {
                 const double z = V[3 * (size_t)T[3 * (size_t)t + j] + k];
                 x = fmin(x, z), y = fmax(y, z);
@@ -669,7 +735,7 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
             long og[3];
             double tl[3], th[3];
             int ntn = 0, any = 0;
-            for (int k = 0; k < 3; k++) og[k] = L0[k] + t3[k] * TC, tl[k] = (double)og[k] * h, th[k] = (double)(og[k] + TC) * h;
+            for (int k = 0; k < 3; k++) og[k] = L0[k] + t3[k] * TC - halo, tl[k] = (double)og[k] * h, th[k] = (double)(og[k] + N1 - 1) * h;
             for (int j = 0; j < nroom; j++) {
                 int m = 1;
                 for (int k = 0; k < 3; k++) m &= room[j].lo[k] - band <= th[k] && tl[k] <= room[j].hi[k] + band;
@@ -720,7 +786,8 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
 #endif
                             if (t < 0) d = in ? -band : band, sc = in;
                             else {
-                                const double dd = sqrt(d2), s = S->s[S->flab[t]], sd = in ? -dd : dd;
+                                const double dd = mk_refit_node_distance_(sqrt(d2),slack,&S->B,t,p);
+                                const double s = S->s[S->flab[t]], sd = in ? -dd : dd;
                                 d = (s > 0 ? fmin(sd, dd - s) : sd) - grow, sc = dd > hc ? in : -1;
                             }
                         }
@@ -746,7 +813,7 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
                                 else {
                                     int tt;
                                     const double e2 = mk_bvh_nearest(&w->B, p, band * band, &tt, q);
-                                    e = tt >= 0 ? sqrt(e2) : band;
+                                    e = tt >= 0 ? mk_refit_node_distance_(sqrt(e2),slack,&w->B,tt,p) : band;
 #if defined(MK_MUTATE) && MK_MUTATE == 415
                                     if (1) {
 #else
@@ -762,7 +829,7 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
                                 d = fmax(d, gap - e);
                             }
                         float g = (float)(fmax(-band, fmin(band, d)) / h);
-                        if (g == 0) g = signbit(d) ? -1e-6f : 1e-6f; /* a node on the surface: inside where its sign says so */
+                        if (o->snap == 0 && g == 0) g = signbit(d) ? -1e-6f : 1e-6f; /* a node on the surface: inside where its sign says so */
                         G[(size_t)a + (size_t)N1 * ((size_t)b + (size_t)N1 * (size_t)c)] = g;
                         any |= g < 0;
                     }
@@ -770,8 +837,21 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
             nn[u] = (long)N1 * N1 * N1;
             if (!any) continue;
             const int nd[3] = {N1, N1, N1};
-            const double z3[3] = {0, 0, 0};
-            if (mk_mtet(G, nd, z3, 1.0, &sl[u])) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2578
+            const double origin[3] = {0, 0, 0};
+#else
+            const double origin[3] = {-halo, -halo, -halo};
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2570
+            const double fraction = -1; /* select held extraction */
+#else
+            const double fraction = o->snap != 0 ? fmax(0, o->snap) : -1;
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2572
+            if (mk_mtet_core_(G, nd, origin, 1.0, fraction, 0, &sl[u])) {
+#else
+            if (mk_mtet_core_(G, nd, origin, 1.0, fraction, halo, &sl[u])) {
+#endif
                 MK_OMP_(omp atomic write)
                 fail = 1;
                 continue;
@@ -931,7 +1011,9 @@ static inline int mk_refit_judge_(const mk_gmesh *m, const double *V, int nv, co
         free(near);
     }
     mk_refit_obj_free(&ob);
-    C->status = C->open_out || C->cross_out || C->vol_out <= 0 ? MK_REFIT_BAD : C->contacts ? MK_REFIT_CONTACT : MK_REFIT_OK;
+    const int singular = o->snap != 0 && !C->open_out && !C->cross_out ? mk_mtet_regular_(m, NULL, NULL) : 0;
+    if (singular < 0) return -1;
+    C->status = singular || C->open_out || C->cross_out || C->vol_out <= 0 ? MK_REFIT_BAD : C->contacts ? MK_REFIT_CONTACT : MK_REFIT_OK;
     return 0;
 }
 /* m (area A, np pieces) decimated on toward edge E into out: mk_decimate to 2 A / (sqrt 3 E^2) + 2 np vertices (F
@@ -1077,6 +1159,8 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
         !isfinite(o->grow_max) || !isfinite(o->reach) || !(o->edge >= 0 || o->edge == MK_REFIT_EDGE_PART) || !isfinite(o->edge))
 #endif
         return -1;
+    if (!mk_refit_snap_valid_(o->snap)) return -1;
+    o = mk_refit_clearance_(o, &od);
     if (o->edge != 0) { /* a target edge: the part's bounds, and the decimation's (finite at the largest edge asked) */
         const double emax = o->edge > 0 ? o->edge : o->edge_hi;
         if ((o->edge < 0 && !(o->edge_lo > 0 && o->edge_hi >= o->edge_lo)) || !(o->edge_dist >= 0 && o->edge_long >= 0 && o->edge_margin >= 0 && o->edge_margin <= 1) || !isfinite(emax) ||
@@ -1086,7 +1170,7 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
     for (size_t q = 0; q < 3 * (size_t)nt; q++)
         if (T[q] < 0 || T[q] >= nv) return -1;
     double lo[3], hi[3];
-    for (int k = 0; k < 3; k++) lo[k] = INFINITY, hi[k] = -INFINITY;
+    for (int k = 0; k < 3; k++) lo[k] = (double)INFINITY, hi[k] = -(double)INFINITY;
     for (size_t v = 0; v < (size_t)nv; v++)
         for (int k = 0; k < 3; k++)
             if (!isfinite(V[3 * v + k])) return -1;
@@ -1157,12 +1241,16 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
         for (int k = 0; k < 3; k++) m &= room[j].lo[k] - o->reach <= hi[k] && lo[k] <= room[j].hi[k] + o->reach;
         R.obstacles += m;
     }
+#if defined(MK_MUTATE) && MK_MUTATE == 2579
+    double gap = o->gap + (o->snap != 0 ? 0.6 : o->gap_h) * h, grow = 0;
+#else
     double gap = o->gap + o->gap_h * h, grow = 0;
+#endif
     const double target = o->target;
     const int ntry = target > 0 ? o->tries_target : o->tries;
     mk_gmesh best = {0};
     int bok = 0, ret = 0;
-    double bv = 0, g_fit = 0, g_over = INFINITY; /* the largest grow at or under the target, the least over it */
+    double bv = 0, g_fit = 0, g_over = (double)INFINITY; /* the largest grow at or under the target, the least over it */
     mk_refit_report B = R;
     for (int tryn = 0; tryn < ntry; tryn++) {
         mk_gmesh m;

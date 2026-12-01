@@ -45,8 +45,8 @@ MK_COLD_ static double mk_closest_edges_(const double *p, const double *a, const
 #endif
             long double ll = 0, ss = 0;
             for (int k = 0; k < 3; k++) {
-                const long double e = (long double)v[k] - u[k];
-                ll += e * e, ss += e * ((long double)p[k] - u[k]);
+                const long double e = (long double)v[k] - (long double)u[k];
+                ll += e * e, ss += e * ((long double)p[k] - (long double)u[k]);
             }
             t = ll > 0 ? (double)fminl(1, fmaxl(0, ss / ll)) : 0;
         }
@@ -57,7 +57,7 @@ MK_COLD_ static double mk_closest_edges_(const double *p, const double *a, const
         if (de == d && (de == 0 || !isfinite(de))) {
             long double de_wide = 0, d_wide = 0;
             for (int k = 0; k < 3; k++) {
-                const long double x = (long double)qe[k] - p[k], y = (long double)q[k] - p[k];
+                const long double x = (long double)qe[k] - (long double)p[k], y = (long double)q[k] - (long double)p[k];
                 de_wide += x * x, d_wide += y * y;
             }
             closer = de_wide < d_wide;
@@ -170,7 +170,7 @@ static inline int mk_ray_tri_s_(const mk_ray *r, const double *a, const double *
         (W != 0 && C[r->kz] != 0 && (fabs(sw) < 0x1p-1022 || fabs(tw) < 0x1p-1022)))
 #endif
 #endif
-        tt = (double)(((long double)U * A[r->kz] + (long double)V * B[r->kz] + (long double)W * C[r->kz]) / det / r->d[r->kz]);
+        tt = (double)(((long double)U * (long double)A[r->kz] + (long double)V * (long double)B[r->kz] + (long double)W * (long double)C[r->kz]) / (long double)det / (long double)r->d[r->kz]);
     if (!(tt > tmin && tt < tmax)) return 0;
     *t = tt;
     if (bary) bary[0] = U / det, bary[1] = V / det, bary[2] = W / det;
@@ -189,7 +189,7 @@ static inline int mk_ray_tri(const mk_ray *r, const double *a, const double *b, 
 }
 
 typedef struct { double lo[3], hi[3]; } mk_aabb;
-static inline void mk_aabb_empty(mk_aabb *b) { for (int k = 0; k < 3; k++) b->lo[k] = INFINITY, b->hi[k] = -INFINITY; }
+static inline void mk_aabb_empty(mk_aabb *b) { for (int k = 0; k < 3; k++) b->lo[k] = (double)INFINITY, b->hi[k] = (double)-INFINITY; }
 static inline void mk_aabb_add(mk_aabb *b, const double *p) { for (int k = 0; k < 3; k++) b->lo[k] = fmin(b->lo[k], p[k]), b->hi[k] = fmax(b->hi[k], p[k]); }
 static inline void mk_aabb_join(mk_aabb *b, const mk_aabb *c) { for (int k = 0; k < 3; k++) b->lo[k] = fmin(b->lo[k], c->lo[k]), b->hi[k] = fmax(b->hi[k], c->hi[k]); }
 static inline double mk_aabb_area(const mk_aabb *b)
@@ -267,7 +267,7 @@ static inline void mk_bvh_split_(mk_bvh *B, const double *cen, int node, int fir
             mk_aabb tb;
             mk_tri_box_(B->V, B->T, t, &tb), mk_aabb_join(&bb[k], &tb), bn[k]++;
         }
-        double best = INFINITY;
+        double best = (double)INFINITY;
         int bs = -1;
         for (int s = 1; s < NB; s++) {
             mk_aabb l, r;
@@ -349,7 +349,7 @@ static inline int mk_bvh_first_hit(const mk_bvh *B, const double *o, const doubl
                 int tr = B->tri[i];
                 double th, b3[3];
                 /* (tmin, bt]: a hit at exactly bt counts so the lower index wins a tie */
-                if (mk_ray_tri(&r, mk_bvh_v_(B, tr, 0), mk_bvh_v_(B, tr, 1), mk_bvh_v_(B, tr, 2), tmin, best < 0 ? tmax : nextafter(bt, INFINITY), &th, b3) &&
+                if (mk_ray_tri(&r, mk_bvh_v_(B, tr, 0), mk_bvh_v_(B, tr, 1), mk_bvh_v_(B, tr, 2), tmin, best < 0 ? tmax : nextafter(bt, (double)INFINITY), &th, b3) &&
                     (th < bt || (th == bt && (best < 0 || tr < best))))
                     bt = th, best = tr, bb[0] = b3[0], bb[1] = b3[1], bb[2] = b3[2];
             }
@@ -401,11 +401,11 @@ static inline int mk_bvh_count_wind_(const mk_bvh *B, const double *o, const dou
     while (sp) {
         const mk_bvh_node *nd = &B->node[st[--sp]];
         double te, th, b3[3];
-        if (!mk_aabb_ray(&nd->box, &r, 0, INFINITY, &te)) continue;
+        if (!mk_aabb_ray(&nd->box, &r, 0, (double)INFINITY, &te)) continue;
         if (nd->count) {
             for (int i = nd->first; i < nd->first + nd->count; i++) {
                 int tr = B->tri[i], ex;
-                if (mk_ray_tri_s_(&r, mk_bvh_v_(B, tr, 0), mk_bvh_v_(B, tr, 1), mk_bvh_v_(B, tr, 2), 0, INFINITY, &th, b3, &ex)) {
+                if (mk_ray_tri_s_(&r, mk_bvh_v_(B, tr, 0), mk_bvh_v_(B, tr, 1), mk_bvh_v_(B, tr, 2), 0, (double)INFINITY, &th, b3, &ex)) {
                     n++, w += ex;
                     if (b3[0] == 0 || b3[1] == 0 || b3[2] == 0) *edge = 1;
                 }

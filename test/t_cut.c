@@ -5,6 +5,7 @@
    ball (one plane, then three), on a torus through its axis (two loops, two halves) and through its equator (nested,
    refused). The probe on a tube inside a tube. Each refusal. With a folder argument it writes OBJ files for meshcheck. */
 #include "../include/mk_cut.h"
+#include "../include/mk_geom.h"
 #include "t.h"
 #include "tmesh.h"
 #include <stdint.h>
@@ -116,9 +117,8 @@ static double capoff(const mk_cut_out *o, const double *N)
     }
     return w;
 }
-/* every new vertex from its source: an edge of the input crossing its plane, t in [0.001, 0.999], and V[a] + t (V[b] -
-   V[a]) its position bit for bit; *nnew the new vertices */
-static int srcmap(const mk_cut_out *o, const double *VV, const int *TT, int ntt, int *nnew)
+/* Every new vertex from its input edge and fraction, including the legacy edge margin. */
+static int check_sources(const mk_cut_out *o, const double *VV, const int *TT, int ntt, int legacy, int *nnew)
 {
     int64_t *e = malloc(sizeof *e * 3 * (size_t)ntt);
     for (int t = 0; t < ntt; t++) for (int j = 0; j < 3; j++) { const int64_t a = TT[3 * t + j], b = TT[3 * t + (j + 1) % 3]; e[3 * t + j] = (a < b ? a : b) * o->nv0 + (a < b ? b : a); }
@@ -129,11 +129,16 @@ static int srcmap(const mk_cut_out *o, const double *VV, const int *TT, int ntt,
         const int a = o->src[2 * i], b = o->src[2 * i + 1];
         const double t = o->frac[i];
         const int64_t key = (int64_t)(a < b ? a : b) * o->nv0 + (a < b ? b : a);
-        if (a < 0 || b < 0 || a >= o->nv0 || b >= o->nv0 || !bsearch(&key, e, 3 * (size_t)ntt, sizeof *e, cmp64) || !(t >= 0.001 && t <= 0.999)) { ok = 0; continue; }
+        const int fraction = legacy ? t >= 0.001 && t <= 0.999 : t > 0 && t < 1;
+        if (a < 0 || b < 0 || a >= o->nv0 || b >= o->nv0 || !bsearch(&key, e, 3 * (size_t)ntt, sizeof *e, cmp64) || !fraction) { ok = 0; continue; }
         for (int j = 0; j < 3; j++) if (VV[3 * a + j] + t * (VV[3 * b + j] - VV[3 * a + j]) != o->V[3 * (o->nv0 + i) + j]) ok = 0;
     }
     free(e);
     return ok;
+}
+static int srcmap(const mk_cut_out *o, const double *VV, const int *TT, int ntt, int *nnew)
+{
+    return check_sources(o, VV, TT, ntt, 1, nnew);
 }
 /* a closed tube along z from 0 to 1, rings of k points of radius ra(z) (x) and rb(z) (y), capped by a point at each end */
 static void tube(tm_mesh *m, int rings, int k, double r0, double slope, double flat)
@@ -228,6 +233,458 @@ static void probe_rows(void)
     CHECK(r == 0, "mk_cut_probe_init on the unit tetrahedron: %d (0)", r);
     mk_cut_probe_free(&p);
 }
+static void quad_face(tm_mesh *m, int a, int b, int c, int d)
+{
+    tm_tri(m, a, b, c);
+    tm_tri(m, a, c, d);
+}
+
+/* A single annulus, or two annuli joined below z = 0. The four-radii fixture
+   leaves its middle band empty above z = 0. */
+static int filled_band(int level, int band, int nr)
+{
+    return level >= 0 && level < 2 && band >= 0 && band < nr - 1 && !(nr == 4 && level == 1 && band == 1);
+}
+static void annular_layers(tm_mesh *m, const double *scale, int nr)
+{
+    /* All twelve points lie on a circle of radius 5. Their polygon has area
+       4 (15 + 7 + 15) / 2 = 74 from the three determinants per quadrant. */
+    const int xy[12][2] = {{5,0},{4,3},{3,4},{0,5},{-3,4},{-4,3},
+                           {-5,0},{-4,-3},{-3,-4},{0,-5},{3,-4},{4,-3}};
+    int v[3][4][12];
+    for (int z = 0; z < 3; z++)
+        for (int s = 0; s < nr; s++)
+            for (int i = 0; i < 12; i++) v[z][s][i] = tm_vert(m, scale[s]*xy[i][0], scale[s]*xy[i][1], z-1);
+    for (int z = 0; z < 2; z++)
+        for (int s = 0; s < nr-1; s++) {
+            if (!filled_band(z, s, nr)) continue;
+            for (int i = 0; i < 12; i++) {
+                const int j = (i+1) % 12;
+                if (!filled_band(z, s-1, nr)) quad_face(m, v[z][s][j], v[z][s][i], v[z+1][s][i], v[z+1][s][j]);
+                if (!filled_band(z, s+1, nr)) quad_face(m, v[z][s+1][i], v[z][s+1][j], v[z+1][s+1][j], v[z+1][s+1][i]);
+                if (!filled_band(z-1, s, nr)) quad_face(m, v[z][s][i], v[z][s][j], v[z][s+1][j], v[z][s+1][i]);
+                if (!filled_band(z+1, s, nr)) quad_face(m, v[z+1][s][i], v[z+1][s+1][i], v[z+1][s+1][j], v[z+1][s][j]);
+            }
+        }
+}
+static void annular_prism(tm_mesh *m, double outer, double inner)
+{
+    const double radii[] = {inner, outer};
+    annular_layers(m, radii, 2);
+}
+
+static void reverse_shell(tm_mesh *m, int first)
+{
+    for (int t = first; t < m->nt; t++) {
+        int *f = m->T + 3 * t, b = f[1];
+        f[1] = f[2], f[2] = b;
+    }
+}
+
+/* All three fixtures have a 5 by 3 base. The shoulder adds a sixth column
+   to the lower layer. The fork has a through-hole at the left and joins its
+   solid right leg to the left only below the middle plane. */
+enum { TWO_HOLES, SHOULDER, FORK };
+static int filled_cell(int x, int y, int z, int shape)
+{
+    if (z < 0 || z >= 2 || y < 0 || y >= 3 || x < 0 || x >= 5 + (shape == SHOULDER && z == 0)) return 0;
+    if (shape == FORK && z == 1 && x == 3) return 0;
+    return !(y == 1 && (x == 1 || (shape != FORK && x == 3)));
+}
+static void grid_box(tm_mesh *m, int shape)
+{
+    const int delta[6][3] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
+    const int face[6][4] = {{0,28,35,7},{1,8,36,29},{0,1,29,28},
+                            {7,35,36,8},{0,7,8,1},{28,29,36,35}};
+    const int base = m->nv;
+    for (int z = 0; z < 3; z++)
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 7; x++) tm_vert(m, x, y, z - 1);
+    for (int z = 0; z < 2; z++)
+        for (int y = 0; y < 3; y++)
+            for (int x = 0; x < 6; x++) {
+                if (!filled_cell(x, y, z, shape)) continue;
+                const int o = base + (z * 4 + y) * 7 + x;
+                for (int i = 0; i < 6; i++)
+                    if (!filled_cell(x + delta[i][0], y + delta[i][1], z + delta[i][2], shape))
+                        quad_face(m, o + face[i][0], o + face[i][1], o + face[i][2], o + face[i][3]);
+            }
+}
+
+static long crossing_pairs(const double *v, const int *t, int nt)
+{
+    mk_bvh tree;
+    if (mk_bvh_build(&tree, v, t, nt)) return -1;
+    const long n = mk_bvh_crossings(&tree, NULL);
+    mk_bvh_free(&tree);
+    return n;
+}
+
+typedef struct { double x, y; int filled; } cap_sample;
+
+/* Test in the input XY projection, independent of the triangulator's basis
+   and of diagonal choices. A point on a shared triangle edge is covered. */
+static int covers_sample(const double *a, const double *b, const double *c, cap_sample p)
+{
+    const double ab = (b[0] - a[0]) * (p.y - a[1]) - (b[1] - a[1]) * (p.x - a[0]);
+    const double bc = (c[0] - b[0]) * (p.y - b[1]) - (c[1] - b[1]) * (p.x - b[0]);
+    const double ca = (a[0] - c[0]) * (p.y - c[1]) - (a[1] - c[1]) * (p.x - c[0]);
+    return (ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0);
+}
+
+/* These fixtures use one or two planes with a nonzero Z normal. Expected
+   areas and membership are for the XY projection; volumes use the 3D mesh. */
+static void check_hole_cut(const char *name, const tm_mesh *m, int selected, int planes, const double *p,
+                           const double *n, const mk_cut_opts *opt, int loops, int regions, int groups,
+                           const double *want_area, double whole, const cap_sample *sample, int ns)
+{
+    const double radius[2] = {20, 20};
+    mk_cut_out o;
+    int rc = selected ? mk_cut_loops_holes(m->V, m->nv, m->T, m->nt, planes, p, n, radius, opt, &o)
+                      : mk_cut_clip_holes(m->V, m->nv, m->T, m->nt, planes, p, n, opt, &o);
+    CHECK(!rc && o.nloop == loops && o.nreg == regions, "%s: rc %d, %d loops and %d pieces (%s)",
+          name, rc, o.nloop, o.nreg, rc ? o.reason : "ok");
+    if (rc || o.nloop != loops || o.nreg != regions) { mk_cut_free(&o); return; }
+
+    int valid = o.ncapt > 0;
+    for (int l = 0; l < o.nloop; l++) {
+        valid &= o.loopk[l] >= 0 && o.loopk[l] < planes && o.side[2*l] != o.side[2*l+1];
+        for (int s = 0; s < 2; s++) valid &= o.side[2*l+s] >= 0 && o.side[2*l+s] < o.nreg;
+    }
+    for (int t = 0; t < o.ncapt; t++) {
+        valid &= o.capk[t] >= 0 && o.capk[t] < o.nloop;
+        for (int j = 0; j < 3; j++) valid &= o.capT[3*t+j] >= 0 && o.capT[3*t+j] < o.nv;
+    }
+    int nnew = 0;
+    CHECK(valid && o.nv0 == m->nv && o.nv >= m->nv && !memcmp(m->V, o.V, 3 * (size_t)m->nv * sizeof *m->V)
+          && check_sources(&o, m->V, m->T, m->nt, 0, &nnew) && caps_shared(&o),
+          "%s: original vertices unchanged, %d exact edge interpolants, cap triangles shared and wound oppositely", name, nnew);
+    if (!valid) { mk_cut_free(&o); return; }
+    double area[2] = {0,0};
+    int covered[2][8] = {{0}}, ccw = 1;
+    unsigned char *used = calloc((size_t)o.nv, 1), *owner = calloc((size_t)o.nloop, 1);
+    for (int t = 0; t < o.ncapt; t++) {
+        const int *f = o.capT + 3*t, l = o.capk[t], k = o.loopk[l];
+        const double *a = o.V + 3*f[0], *b = o.V + 3*f[1], *c = o.V + 3*f[2];
+        const double twice = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+        ccw &= twice * n[3*k+2] * whole > 0;
+        area[k] += 0.5 * fabs(twice);
+        owner[l] = 1;
+        for (int j = 0; j < 3; j++) used[f[j]] = 1;
+        for (int s = 0; s < ns; s++) covered[k][s] |= covers_sample(a, b, c, sample[s]);
+    }
+    int capverts = 0, owners = 0, shape = ccw;
+    for (int i = 0; i < o.nv; i++) capverts += used[i];
+    for (int i = 0; i < o.nloop; i++) owners += owner[i];
+    free(used), free(owner);
+    for (int k = 0; k < planes; k++) {
+        shape &= fabs(area[k] - want_area[k]) <= 128 * DBL_EPSILON * want_area[k];
+        for (int s = 0; s < ns; s++) shape &= covered[k][s] == sample[s].filled;
+    }
+    const double off = capoff(&o, n);
+    CHECK(shape && owners == groups && o.ncapt == capverts + 2 * loops - 4 * groups && off < 1e-12,
+          "%s: projected area %.12g of %.12g on plane 0, %d probes per plane, %d surface patches, plane error %.1e",
+          name, area[0], want_area[0], ns, owners, off);
+    double sum = 0;
+    long crossings = 0;
+    int closed = 1, checked = 0;
+    for (int g = 0; g < o.nreg; g++) {
+        int *f, nf;
+        if (mk_cut_piece(&o, g, &f, &nf)) { closed = 0; continue; }
+        const double v = vol(o.V, f, nf);
+        const long pairs = crossing_pairs(o.V, f, nf);
+        closed &= oriented(f, nf, o.nv) && v * whole > 0;
+        if (pairs >= 0) { crossings += pairs; checked++; }
+        sum += v;
+        free(f);
+    }
+    const double tol = 256 * DBL_EPSILON * fabs(whole);
+    CHECK(closed && checked == regions && crossings == 0 && fabs(sum - whole) <= tol
+          && fabs(sum - vol(m->V, m->T, m->nt)) <= tol,
+          "%s: %d closed pieces wound as the input, %ld crossing pairs, volume sum %.12g of %.12g",
+          name, checked, crossings, sum, whole);
+    mk_cut_free(&o);
+}
+
+static void hole_rows(void)
+{
+    const double z[] = {0,0,1, 0,0,1}, p[] = {0,0,0.25, 0,0,-0.25};
+    const cap_sample tube_samples[] = {{0,0,0},{1.5,0,0},{3.5,0,1},{6,0,0}};
+    const cap_sample box_samples[] = {{0.5,0.5,1},{1.5,1.5,0},{2.5,1.5,1},{3.5,1.5,0},{4.5,1.5,1}};
+    mk_cut_opts opt;
+    mk_cut_defaults(&opt, 1);
+    opt.snap = 1e-9, opt.shift = 0;
+    {
+        const double a = 74 * (1 - 0.25), aa[] = {a, a};
+        tm_mesh m = {0};
+        annular_prism(&m, 1, 0.5);
+        check_hole_cut("hollow cylinder, two cuts", &m, 0, 2, p, z, &opt, 4, 3, 2, aa, 2*a, tube_samples, 4);
+        check_hole_cut("hollow cylinder, seed on its axis", &m, 1, 1, p, z, &opt, 2, 2, 1, aa, 2*a, tube_samples, 4);
+        reverse_shell(&m, 0);
+        const double down[] = {0,0,-1};
+        check_hole_cut("inward hollow cylinder, negative normal", &m, 0, 1, p, down, &opt, 2, 2, 1, aa, -2*a, tube_samples, 4);
+        tm_free(&m);
+    }
+    {
+        tm_mesh m = {0};
+        annular_prism(&m, 0.5, 0.25);
+        annular_prism(&m, 1, 0.75);
+        const double a = 74 * (1 - 0.75*0.75 + 0.5*0.5 - 0.25*0.25);
+        const cap_sample points[] = {{0,0,0},{1.75,0,1},{3,0,0},{4,0,1},{6,0,0}};
+        check_hole_cut("ring inside a ring, inner boundary traced first", &m, 0, 1, p, z, &opt, 4, 4, 2, &a, 2*a, points, 5);
+        tm_free(&m);
+    }
+    {
+        tm_mesh m = {0};
+        const double radii[] = {0.25,0.5,0.75,1};
+        annular_layers(&m, radii, 4);
+        const double inner = 74 * (0.5*0.5 - 0.25*0.25), outer = 74 * (1 - 0.75*0.75);
+        const double whole = inner + outer + 74 * (1 - 0.25*0.25), seed[] = {4,0,0.25};
+        const cap_sample inside[] = {{0,0,0},{1.75,0,1},{3,0,0},{4,0,0}}, outside[] = {{0,0,0},{1.75,0,0},{3,0,0},{4,0,1}};
+        check_hole_cut("depth-four section, inner annulus selected", &m, 1, 1, p, z, &opt, 2, 2, 1, &inner, whole, inside, 4);
+        check_hole_cut("depth-four section, outer annulus selected", &m, 1, 1, seed, z, &opt, 2, 2, 1, &outer, whole, outside, 4);
+        tm_free(&m);
+    }
+    {
+        tm_mesh m = {0};
+        grid_box(&m, TWO_HOLES);
+        const double a = 13, pb[] = {2.5,1.5,0.25};
+        check_hole_cut("box with two holes, selected cut", &m, 1, 1, pb, z, &opt, 3, 2, 1, &a, 26, box_samples, 5);
+        /* Unit-determinant shear, so both projected area and volume are unchanged. */
+        for (int v = 0; v < m.nv; v++) m.V[3*v+2] += 0.5*m.V[3*v] - 0.25*m.V[3*v+1];
+        const double oblique[] = {-0.5,0.25,1};
+        check_hole_cut("oblique section of the sheared two-hole box", &m, 0, 1, p, oblique, &opt, 3, 2, 1, &a, 26, box_samples, 5);
+        tm_free(&m);
+    }
+    {
+        tm_mesh m = {0};
+        grid_box(&m, SHOULDER);
+        const double heights[] = {-0x1p-14, 0, 0x1p-14};
+        const char *name[] = {"cut just below the horizontal step", "cut on the horizontal step", "cut just above the horizontal step"};
+        mk_cut_opts near = opt;
+        near.snap = 0.01;
+        for (int i = 0; i < 3; i++) {
+            const double pb[] = {0,0,heights[i]}, a = i == 0 ? 16 : 13;
+            const cap_sample samples[] = {{1.5,1.5,0},{3.5,1.5,0},{0.5,0.5,1},{5.5,1.5,i == 0}};
+            check_hole_cut(name[i], &m, 0, 1, pb, z, &near, 3, 2, 1, &a, 29, samples, 4);
+        }
+        tm_free(&m);
+    }
+    {
+        tm_mesh m = {0};
+        grid_box(&m, FORK);
+        const double a = 8, seed[] = {0.5,0.5,0.25};
+        const cap_sample points[] = {{0.5,1.5,1},{1.5,1.5,0},{2.5,0.5,1},{4.5,1.5,0}};
+        check_hole_cut("selected perforated leg beside an uncut leg", &m, 1, 1, seed, z, &opt, 2, 2, 1, &a, 25, points, 4);
+        tm_free(&m);
+    }
+    {
+        tm_mesh m = {0};
+        const double outer[] = {-3,-3,-1.5}, size[] = {6,6,3}, inner[] = {-1,-1,-0.5}, pocket[] = {2,2,1};
+        tm_box(&m, outer, size, 2);
+        const int first = m.nt;
+        tm_box(&m, inner, pocket, 2);
+        reverse_shell(&m, first);
+        const double a = 32;
+        const cap_sample points[] = {{0,0,0},{2,0,1},{4,0,0}};
+        check_hole_cut("box enclosing a separate cavity wall", &m, 0, 1, p, z, &opt, 2, 2, 1, &a, 104, points, 3);
+        tm_free(&m);
+    }
+}
+
+static void check_hole_refusal(const char *name, int rc, int want, int bad, mk_cut_out *o)
+{
+    const int empty = !o->V && !o->T && !o->reg && !o->capT && !o->capk && !o->loopk && !o->side
+                   && !o->loopn && !o->loopr && !o->looparea && !o->margin && !o->Pc && !o->src && !o->frac
+                   && !o->snapped && !o->nv && !o->nt && !o->nreg && !o->nloop && !o->ncapt;
+    CHECK(rc == want && o->code == want && o->bad == bad && o->reason[0] && empty,
+          "%s: refusal %d of %d, cut %d of %d, empty result %d", name, rc, want, o->bad, bad, empty);
+    mk_cut_free(o);
+}
+
+typedef struct { double xyz[3]; } wall_point;
+typedef struct { wall_point p[3]; } wall_triangle;
+typedef struct { wall_point *v; wall_triangle *t; int nv, nt, reference; } wall_keys;
+static int point_bits(const void *a, const void *b) { return memcmp(a, b, sizeof(wall_point)); }
+static int face_bits(const void *a, const void *b) { return memcmp(a, b, sizeof(wall_triangle)); }
+
+/* The previous cap is z = 0. Take only its surface faces after the oblique
+   cut, rotating each to its smallest vertex key. The other side is reversed. */
+static void collect_wall(const mk_cut_out *o, int reverse, wall_keys *w)
+{
+    w->t = malloc((size_t)o->nt * sizeof *w->t);
+    w->v = malloc((size_t)o->nv * sizeof *w->v);
+    for (int t = 0; t < o->nt; t++) {
+        const int *f = o->T + 3*t;
+        const double *p[3] = {o->V + 3*f[0], o->V + 3*f[1], o->V + 3*f[2]};
+        if (p[0][2] != 0 || p[1][2] != 0 || p[2][2] != 0) continue;
+        int first = 0;
+        for (int j = 1; j < 3; j++) if (point_bits(p[j], p[first]) < 0) first = j;
+        for (int j = 0; j < 3; j++) memcpy(w->t[w->nt].p[j].xyz, p[(first + j*(reverse ? 2 : 1)) % 3], sizeof(wall_point));
+        w->nt++;
+    }
+    for (int i = 0; i < o->nv - o->nv0; i++) {
+        const double *a = o->V + 3*o->src[2*i], *b = o->V + 3*o->src[2*i+1];
+        if (a[2] != 0 || b[2] != 0) continue;
+        memcpy(w->v[w->nv++].xyz, o->V + 3*(o->nv0+i), sizeof(wall_point));
+        /* The plane divides (0,5,0) -> (-3,4,0) at 83/216 of the edge. */
+        if (a[0] == 0 && a[1] == 5 && b[0] == -3 && b[1] == 4) w->reference |= fabs(o->frac[i] - 83.0/216) < 4*DBL_EPSILON;
+        if (b[0] == 0 && b[1] == 5 && a[0] == -3 && a[1] == 4) w->reference |= fabs(o->frac[i] - 133.0/216) < 4*DBL_EPSILON;
+    }
+    qsort(w->v, (size_t)w->nv, sizeof *w->v, point_bits);
+    qsort(w->t, (size_t)w->nt, sizeof *w->t, face_bits);
+}
+
+static void recut_shared_wall(void)
+{
+    tm_mesh m = {0};
+    mk_cut_out first = {0};
+    mk_cut_opts opt;
+    mk_cut_defaults(&opt, 1);
+    const double p0[] = {0,0,0}, normal[] = {0,0,1}, p[] = {0.5,0.125,0.125}, oblique[] = {1,0.375,0.25};
+    annular_prism(&m, 1, 0.5);
+    const int r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, p0, normal, &opt, &first);
+    wall_keys w[2] = {{0},{0}};
+    int ready = !r && first.nreg == 2, pieces_checked = 0;
+    long pairs = 0;
+    double total = 0;
+    for (int s = 0; ready && s < 2; s++) {
+        int *f, nf;
+        if (mk_cut_piece(&first, s, &f, &nf)) { ready = 0; break; }
+        double *v = malloc(3 * (size_t)first.nv * sizeof *v);
+        for (int i = 0; i < first.nv; i++) memcpy(v + 3*i, first.V + 3*(s ? first.nv-1-i : i), sizeof(wall_point));
+        if (s) {
+            for (int i = 0; i < nf; i++) {
+                int *face = f + 3*i;
+                const int a = face[0], b = face[1], c = face[2];
+                face[0] = first.nv-1-b, face[1] = first.nv-1-c, face[2] = first.nv-1-a;
+            }
+            for (int i = 0; i < nf/2; i++)
+                for (int j = 0; j < 3; j++) {
+                    const int a = f[3*i+j];
+                    f[3*i+j] = f[3*(nf-1-i)+j], f[3*(nf-1-i)+j] = a;
+                }
+        }
+        mk_cut_out o;
+        const int rc = mk_cut_clip_holes(v, first.nv, f, nf, 1, p, oblique, &opt, &o);
+        int nnew = 0;
+        ready = !rc && o.nreg == 2 && caps_shared(&o) && check_sources(&o, v, f, nf, 0, &nnew) && nnew > 0;
+        if (ready) collect_wall(&o, s, w+s);
+        for (int g = 0; ready && g < o.nreg; g++) {
+            int *t, nt;
+            if (mk_cut_piece(&o, g, &t, &nt)) { ready = 0; break; }
+            const double volume = vol(o.V, t, nt);
+            const long n = crossing_pairs(o.V, t, nt);
+            if (n >= 0 && oriented(t, nt, o.nv) && volume > 0) { pieces_checked++; pairs += n; }
+            total += volume;
+            free(t);
+        }
+        free(v), free(f), mk_cut_free(&o);
+    }
+    CHECK(ready && w[0].reference && w[1].reference && w[0].nv == w[1].nv && w[0].nv > 0
+          && !memcmp(w[0].v, w[1].v, (size_t)w[0].nv * sizeof *w[0].v),
+          "oblique recut from opposite sides: %d and %d bit-identical edge intersections, including fraction 83/216",
+          w[0].nv, w[1].nv);
+    CHECK(ready && w[0].nt > first.ncapt && w[0].nt == w[1].nt
+          && !memcmp(w[0].t, w[1].t, (size_t)w[0].nt * sizeof *w[0].t),
+          "reindexed and reordered other half: the original shared wall has %d and %d geometrically identical opposite triangles",
+          w[0].nt, w[1].nt);
+    CHECK(ready && pieces_checked == 4 && !pairs && fabs(total - 111) <= 256 * DBL_EPSILON * 111,
+          "recut hollow cylinder: %d closed outward pieces, %ld crossing pairs, sum %.12g of 111", pieces_checked, pairs, total);
+    for (int i = 0; i < 2; i++) { free(w[i].v); free(w[i].t); }
+    mk_cut_free(&first), tm_free(&m);
+}
+
+static void hole_refusals(void)
+{
+    const double z[] = {0,0,1, 0,0,1}, p[] = {0,0,0.25, 0,0,0.25};
+    const double up[] = {0,0,1}, down[] = {0,0,-1}, away[] = {15,15,0.25}, zero[] = {0,0,0};
+    const double radius = 20, short_radius = 3.5;
+    mk_cut_opts opt;
+    mk_cut_defaults(&opt, 1);
+    opt.shift = 0;
+    mk_cut_out o;
+    tm_mesh m = {0};
+    annular_prism(&m, 1, 0.5);
+    int r = mk_cut_loops_holes(m.V, m.nv, m.T, m.nt, 1, p, z, &short_radius, &opt, &o);
+    check_hole_refusal("hole encloses the seed but the outer loop exceeds rmax", r, MK_CUT_FAR, 0, &o);
+    r = mk_cut_loops_holes(m.V, m.nv, m.T, m.nt, 1, away, z, &radius, &opt, &o);
+    check_hole_refusal("point outside every contour", r, MK_CUT_NOLOOP, 0, &o);
+    for (int k = 0; k < 2; k++) {
+        const double edge[] = {k ? 2.5 : 5, 0, 0.25};
+        r = mk_cut_loops_holes(m.V, m.nv, m.T, m.nt, 1, edge, z, &radius, &opt, &o);
+        check_hole_refusal(k ? "seed exactly on the bore" : "seed exactly on the outer wall", r, MK_CUT_NOLOOP, 0, &o);
+    }
+    r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt - 1, 1, p, z, &opt, &o);
+    check_hole_refusal("open hollow cylinder", r, MK_CUT_OPEN, -1, &o);
+    r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, p, zero, &opt, &o);
+    check_hole_refusal("invalid section normal", r, -1, 0, &o);
+    r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 2, p, z, &opt, &o);
+    check_hole_refusal("two cuts on the same hollow-cylinder triangles", r, MK_CUT_CROSS, 1, &o);
+    for (int k = 0; k < 2; k++) {
+        const double *face = k ? down : up;
+        r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, face, z, &opt, &o);
+        check_hole_refusal(k ? "plane only on the bottom faces" : "plane only on the top faces", r, MK_CUT_NOLOOP, 0, &o);
+    }
+    tm_free(&m);
+    {
+        const double lo[] = {0x1p-550,-1,-1}, size[] = {2,2,2};
+        tm_box(&m, lo, size, 1);
+        r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, p, z, &opt, &o);
+        check_hole_refusal("section coordinates requiring more than 500 integer bits", r, MK_CUT_CAP, 0, &o);
+        tm_free(&m);
+    }
+    {
+        tm_torus(&m, 1, 0.3, 24, 12);
+        const double seed[] = {0.0123,1,0}, normal[] = {1,0,0}, bound = 0.5;
+        r = mk_cut_loops_holes(m.V, m.nv, m.T, m.nt, 1, seed, normal, &bound, &opt, &o);
+        check_hole_refusal("selected meridian does not separate a torus", r, MK_CUT_REGIONS, -1, &o);
+        tm_free(&m);
+    }
+    {
+        const double lo[] = {-1,-1,-1}, size[] = {2,2,2};
+        tm_box(&m, lo, size, 1);
+        for (int v = 0; v < m.nv; v++) if (m.V[3*v+1] > 0) m.V[3*v] = -m.V[3*v];
+        r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, p, z, &opt, &o);
+        check_hole_refusal("self-crossing section of a folded prism", r, MK_CUT_CAP, 0, &o);
+        tm_free(&m);
+        for (int k = 0; k < 2; k++) {
+            const double other[] = {k ? 1 : 0.25, 0.25, -1};
+            tm_box(&m, lo, size, 1), tm_box(&m, other, size, 1);
+            r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, p, z, &opt, &o);
+            check_hole_refusal(k ? "two contours sharing part of an edge" : "two transverse crossing contours",
+                               r, MK_CUT_CAP, 0, &o);
+            tm_free(&m);
+        }
+    }
+    {
+        const double lo[] = {-3,-3,-1.5}, size[] = {6,6,3}, inner[] = {-1,-1,-0.5}, pocket[] = {2,2,1};
+        tm_box(&m, lo, size, 2), tm_box(&m, inner, pocket, 2);
+        r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, p, z, &opt, &o);
+        check_hole_refusal("cavity surface wound toward its surrounding material", r, MK_CUT_SPLIT, -1, &o);
+        tm_free(&m);
+    }
+    {
+        const double lo[] = {-1,-1,-1}, size[] = {2,2,2}, below[] = {0,0,-0.25};
+        tm_box(&m, lo, size, 2);
+        for (int i = 0; i < m.nv; i++) {
+            double *v = m.V + 3*i;
+            if (v[0] == 1 && v[1] == 1 && v[2] == 1) v[0] = -1.375, v[1] = -1.25, v[2] = 0.75;
+        }
+        const long pairs = crossing_pairs(m.V, m.T, m.nt);
+        r = mk_cut_clip_holes(m.V, m.nv, m.T, m.nt, 1, below, z, &opt, &o);
+        CHECK(pairs > 0 && strstr(o.reason, "crossing"), "fold above a simple square cut: %ld input crossing pairs, caught in a piece", pairs);
+        check_hole_refusal("a crossing elsewhere in an otherwise closed piece", r, MK_CUT_SPLIT, -1, &o);
+        tm_free(&m);
+    }
+    {
+        const double v[] = {0,0,0, 4,0,0, 0,4,0, 1,1,-1, 1,1,1, 2,1,1};
+        const int f[] = {0,1,2, 3,4,5};
+        const long pairs = crossing_pairs(v, f, 2);
+        CHECK(pairs == 1, "crossing control: one edge through a triangle gives %ld crossing pair", pairs);
+    }
+}
+
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -567,5 +1024,8 @@ int main(int argc, char **argv)
         tm_free(&c);
     }
     probe_rows();
+    hole_rows();
+    hole_refusals();
+    recut_shared_wall();
     return wrong;
 }

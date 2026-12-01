@@ -1,12 +1,12 @@
 /* mathkit: parts of closed outward triangle meshes that sink into each other, moved apart by volume, the mesh kept as
    it is (the same vertices in the same order, the same faces). mk_sepvol, with a report; mk_sepvol_multi for several
    held meshes in one call, mk_sepvol_restore to give volume back after a push. Header only, C23.
-   Two modes. Single (HV NULL): one mesh M whose parts overlap (toes pressed together, two balls sunk into each other).
+   Two modes. Single (HV NULL): one mesh M whose parts overlap, such as two intersecting balls.
    A vertex is inside another part when a point just inside it is covered at least twice: the winding number there over
    1 (on a closed mesh the clean rays' facings summed, on any other mk_winding_number). Parity does not decide it: a
    part thinner than that point's depth gives even parity though covered by nothing, and a point covered three times
    gives odd parity. Both sides give way, each by half. Held (HV given): only M moves, by the whole depth; the held mesh
-   H is read, never written (a bone held, a muscle or film moved out of it).
+   H is read, never written.
    Each round has four steps.
    1. Every vertex inside another part moves toward the nearest point of that part's surface (mk_bvh_nearest_lab):
       edge-aware. At a 90 degree edge the averaged vertex normal points along the diagonal, and a push along it leaves
@@ -22,9 +22,9 @@
       gap/2 of it, and over it, goes to gap in front along that face's normal; in a crossing with no corner over the
       other face (an X), every corner behind the other's plane does. Near pairs have normals over 120 degrees apart.
       In one part, faces wholly behind each other's planes bound material, so neither is pushed through the other. MK_SEPVOL_PAIRS 0 leaves this step out: the
-      pairs are counted and reported, never pushed. A held part that runs through M with no vertex of M inside it (a
-      ligament through a coarse muscle, a rib through a sheet) cannot be cleared by moving vertices; this step then
-      squeezes M round it (a 0.4 mm plate through a cube of 2.5 mm faces takes a third of the cube's volume).
+      pairs are counted and reported, never pushed. A thin obstacle can pass through M between its vertices.
+      With no inside vertex to move, this step squeezes M around the obstacle. A 0.4 mm plate through a cube
+      of 2.5 mm faces takes a third of the cube's volume.
    3. The moves (depth plus gap, halved in single mode; at most step) are smoothed: each pushed vertex's push turns
       toward the mean of its pushed neighbours', MK_SEPVOL_SMOOTH passes, keeping its own length, so a crumpled patch
       moves together instead of tearing. They spread `rings` rings to the vertices that did not move (half their

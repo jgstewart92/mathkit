@@ -15,8 +15,7 @@
    Each triangle keeps its three indices in their order, so its winding is unchanged, and the result is a permutation of
    the input's triangles. A triangle that repeats a vertex, and a triangle listed more than once, are kept like any other.
    Cost: each triangle placed rescores the triangles still to come around up to 35 vertices, so the time is linear in the
-   triangle count where few triangles share a vertex (a body mesh of 1.77 M triangles: about 35 scores a triangle placed,
-   0.55 s on one core of a desktop CPU), but a vertex with n corners in the list (a triangle naming it twice has two)
+   triangle count where few triangles share a vertex. A vertex with n corners in the list (a triangle naming it twice has two)
    costs O(n) on every step it stays in the cache, so a fan of n triangles round one vertex takes O(n^2). Scratch: about
    25 bytes a triangle and 12 a vertex.
 

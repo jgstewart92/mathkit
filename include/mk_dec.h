@@ -271,7 +271,7 @@ static inline double mk_dec_e2_(mk_dv3_ a, mk_dv3_ b, mk_dv3_ c)
 static inline void mk_dec_fan_(mk_dec_ *c, int u, int w)
 {
     if (c->fu != u + 1 || c->fcol != c->ncol) {
-        double oldc = 0, low = INFINITY;
+        double oldc = 0, low = (double)INFINITY;
         for (int i = 0; i < c->NVT[u]; i++) {
             const int *f = mk_dec_f_(c, mk_dec_vt_(c, u)[i]);
             const mk_dv3_ p0 = mk_dec_pt_(c, f[0]), p1 = mk_dec_pt_(c, f[1]), p2 = mk_dec_pt_(c, f[2]);
@@ -563,7 +563,7 @@ static inline int mk_dec_xcand_(mk_dec_ *c, int m, int u, int v, int t)
 static inline int mk_dec_xfan_(mk_dec_ *c, int u, int v, int m)
 {
     int lo[3] = {INT_MAX, INT_MAX, INT_MAX}, hi[3] = {INT_MIN, INT_MIN, INT_MIN}, small = 0;
-    for (int k = 0; k < 3; k++) c->xulo[k] = INFINITY, c->xuhi[k] = -INFINITY;
+    for (int k = 0; k < 3; k++) c->xulo[k] = (double)INFINITY, c->xuhi[k] = (double)-INFINITY;
     for (int j = 0; j < m; j++) {
         const int *f = mk_dec_f_(c, c->ntb[j]);
         int g[3], q = 0;
@@ -786,7 +786,7 @@ static inline int mk_dec_full_(mk_dec_ *c, int u, int v)
     if (c->dist2 > 0) {
         for (int i = -1; i < c->NVT[u]; i++)
             for (int p = i < 0 ? u : c->ohead[mk_dec_vt_(c, u)[i]]; p >= 0; p = i < 0 ? -1 : c->onext[p]) {
-                double bd = INFINITY;
+                double bd = (double)INFINITY;
                 int bt = -1;
                 for (int j = 0; j < m; j++) {
                     double w[3], q[3];
@@ -834,7 +834,7 @@ static inline int mk_dec_full_(mk_dec_ *c, int u, int v)
                     if (a == n || b == n || cc == n) continue;
                     double p[3];
                     for (int k = 0; k < 3; k++) p[k] = (a * c->nc[j][k] + b * c->nc[j][3 + k] + cc * c->nc[j][6 + k]) / n;
-                    double e2 = INFINITY; /* a corner is an input point: near enough, it settles the test */
+                    double e2 = (double)INFINITY; /* a corner is an input point: near enough, it settles the test */
                     for (int q = 0; q < 9; q += 3) {
                         const double dx = p[0] - c->nc[j][q], dy = p[1] - c->nc[j][q + 1], dz = p[2] - c->nc[j][q + 2];
                         e2 = mk_dec_lo_(e2, dx * dx + dy * dy + dz * dz);
@@ -1041,7 +1041,7 @@ static inline long mk_dec_cleanup_(mk_dec_ *c, double minalt, long *alive, long 
         for (int t = 0; t < c->nt; t++) {
             if (c->deadt[t] || !mk_dec_bad_(c, t, minalt)) continue;
             n++;
-            if (mk_dec_kill_(c, t, INFINITY)) got++, (*alive)--;
+            if (mk_dec_kill_(c, t, (double)INFINITY)) got++, (*alive)--;
             else { /* a crossing triangle by any edge, a needle only by an edge under 20 minalt */
                 c->relax = 1;
                 if (mk_dec_kill_(c, t, mk_dec_bad_(c, t, 0) ? (double)INFINITY : c->relaxlen)) got++, (*alive)--, c->nrelax++;
@@ -1082,7 +1082,7 @@ static inline int mk_decimate_map(const double *V, int nv, const int *T, int nt,
         !(o->turn >= -1 && o->turn <= 1) || !isfinite(o->dist) || !isfinite(o->maxedge) || !isfinite(o->minalt) || o->target < 0 || o->nregion < 1 ||
         o->nregion > MK_DEC_REGIONS || (o->nregion > 1 && !o->region))
         return -1;
-    double lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    double lo[3] = {(double)INFINITY, (double)INFINITY, (double)INFINITY}, hi[3] = {(double)-INFINITY, (double)-INFINITY, (double)-INFINITY};
     for (size_t q = 0; q < 3 * (size_t)nv; q++) {
         if (!isfinite(V[q])) return -1;
         lo[q % 3] = fmin(lo[q % 3], V[q]), hi[q % 3] = fmax(hi[q % 3], V[q]);

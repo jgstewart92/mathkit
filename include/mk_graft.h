@@ -10,11 +10,7 @@
    (no needles from a crossing at a node); wound outward, the field negative inside. On a distance field the surface
    sinks by about h^2 H / 6 on average (H the mean curvature): a ball's volume is low by (h/R)^2 / 2, a tube's by
    (h/r)^2 / 6 (measured for R/h 5 to 40). A part with no solid or gap thinner than 2 h keeps its components and Euler
-   characteristic; a thin edge, sheet or narrow gap anywhere on it can add specks or handles. On 46 anatomical meshes
-   at h 0.5 mm, each on its own mk_sdf_mesh field: all closed and manifold, |2A| at least 0.01 h^2; the 24 deeper than
-   6 mm within -0.22 % to +0.04 % of their volume (15 within 0.1 %), 17 of them with components and Euler
-   characteristic kept (the liver gained 22 specks and voids, 0.09 ml in all); the 12 thinner than 2 mm fell apart (-20
-   to -61 % of their volume; a membrane into 924 pieces), which this does not cover.
+   characteristic. A thin edge, sheet or narrow gap can fragment or acquire extra components, holes or voids.
    A graft: mk_graft_init(S, psi) takes the untouched closed mesh S and the seam function psi (negative where the patch
    goes, zero at the seam): psi at S's vertices (nudged off zero by `nudge`, so the zero line misses them), linear over
    S's triangles. mk_graft_refine can first split S's long edges near the seam. mk_graft_patch(field) is the field's
@@ -124,12 +120,89 @@ static inline size_t mk_gmap_slot_(const mk_gmap_ *m, uint64_t key)
 #else
 #define MK_GRAFT_HOLD_(t_) t_ = t_ < (g ? 0.1 : 0.01) ? (g ? 0.1 : 0.01) : t_ > (g ? 0.9 : 0.99) ? (g ? 0.9 : 0.99) : t_; /* NaN left as it is (232) */
 #endif
-/* The field F's surface by marching tetrahedra: nodes lo + h (i, j, k), index (k n1 + j) n0 + i (mk_sdf's layout),
-   negative inside. Out: out->V, out->T malloc'd (closed and outward inside the box; keep NULL). Returns 0, or -1 for a
-   size under 2, more nodes than fit, h not positive and finite, a non-finite lo or far corner lo + (n - 1) h,
-   insufficient coordinate resolution for the snapped edge fractions, or no
-   memory (out then empty). A NaN node counts as outside. */
-static inline int mk_mtet(const float *F, const int n[3], const double lo[3], double h, mk_gmesh *out)
+/* The seven positive offsets and their reverses are exactly the incident edges of the six
+   Freudenthal tetrahedra. Mark both directions from the original field, before changing any sign. */
+#define MK_MTET_SNAP_DEFAULT 0.1
+static inline int mk_mtet_mark_(const float *F, const int n[3], double snap, unsigned char *zero)
+{
+    const long nx = n[0], nxy = nx * n[1];
+    for (int k = 0; k < n[2]; k++)
+        for (int j = 0; j < n[1]; j++)
+            for (int i = 0; i < n[0]; i++) {
+                const long a = i + nx*j + nxy*k;
+                const double f = (double)F[a];
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2565)
+                if (!isfinite(f)) return -1;
+#endif
+                if (f == 0) { zero[a] = 1; continue; }
+                if (snap == 0) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 2555
+                if (zero[a]) continue; /* read a mark made earlier in the sweep */
+#endif
+                for (int dir = 1; dir < 8; dir++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2552
+                    if (dir == 3 || dir == 5 || dir == 6) continue;
+#elif defined(MK_MUTATE) && MK_MUTATE == 2553
+                    if (dir == 7) continue;
+#endif
+                    const int x = dir & 1, y = (dir >> 1) & 1, z = dir >> 2;
+                    if (i + x == n[0] || j + y == n[1] || k + z == n[2]) continue;
+                    const long b = a + x + nx*y + nxy*z;
+                    const double g = (double)F[b];
+                    if (g == 0 || (f < 0) == (g < 0)) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 2554
+                    const double near = nextafter(snap * (fabs(f) + fabs(g)), 0);
+#elif defined(MK_MUTATE) && MK_MUTATE == 2556
+                    const double near = snap * fmax(fabs(f), fabs(g));
+#else
+                    const double near = snap * (fabs(f) + fabs(g));
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2550)
+                    if (fabs(f) <= near) zero[a] = 1;
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2551)
+                    if (fabs(g) <= near) zero[b] = 1;
+#endif
+                }
+            }
+    return 0;
+}
+static inline uint64_t mk_mtet_key_(long a, long b, const unsigned char *zero)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 2557
+    zero = NULL; /* a snapped node gets an edge key */
+#endif
+    if (zero && zero[a]) b = a;
+    else if (zero && zero[b]) a = b;
+    if (a > b) { const long tmp = a; a = b; b = tmp; }
+    return (uint64_t)a << 32 | (uint64_t)b;
+}
+static inline int mk_mtet_vertex_(mk_gcut_ *c, mk_gmap_ *map, uint64_t key, const float *F, const int n[3],
+                                  const double lo[3], double h, int held)
+{
+    const size_t slot = mk_gmap_slot_(map, key);
+    if (map->k[slot] == key) return map->v[slot];
+    const long a = (long)(key >> 32), b = (long)(uint32_t)key, nxy = (long)n[0] * n[1];
+    double t = 0;
+    if (a != b) {
+        const double fa = (double)F[a], fb = (double)F[b];
+        t = fa / (fa - fb);
+#if defined(MK_MUTATE) && MK_MUTATE == 2558
+        if (!held) t = 0.5;
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2559
+        held = 1;
+#endif
+        if (held) { MK_MT_HOLD_(t) }
+    }
+    const long ia[3] = {a % n[0], a / n[0] % n[1], a / nxy}, ib[3] = {b % n[0], b / n[0] % n[1], b / nxy};
+    double point[3];
+    for (int k = 0; k < 3; k++) point[k] = lo[k] + ((double)ia[k] + t * (double)(ib[k] - ia[k])) * h;
+    map->k[slot] = key;
+    return map->v[slot] = mk_gcut_v_(c, point);
+}
+/* With a halo the outer samples decide shared signs and zero-face cancellation. Only the inner cells emit faces. */
+static inline int mk_mtet_core_(const float *F, const int n[3], const double lo[3], double h, double snap, int halo, mk_gmesh *out)
 {
     memset(out, 0, sizeof *out);
 #if defined(MK_MUTATE) && MK_MUTATE == 230
@@ -143,7 +216,10 @@ static inline int mk_mtet(const float *F, const int n[3], const double lo[3], do
 #if defined(MK_MUTATE) && (MK_MUTATE == 1063 || MK_MUTATE == 231)
         ; /* planted fault 1063: an unresolved fraction of h taken (231 too: a far corner past DBL_MAX fails this first) */
 #else
-        if (lo[a] + 0.1 * h == lo[a] || lo[a] + (n[a] - 1) * h - 0.1 * h == lo[a] + (n[a] - 1) * h) return -1;
+        {
+            const double step = (snap > 0 ? fmin(snap, 0.1) : 0.1) * h, far = lo[a] + (n[a]-1)*h;
+            if (lo[a] + step == lo[a] || far - step == far) return -1;
+        }
 #endif
 #if !(defined(MK_MUTATE) && MK_MUTATE == 231) /* 231: the far corner not looked at */
     for (int a = 0; a < 3; a++)
@@ -154,16 +230,24 @@ static inline int mk_mtet(const float *F, const int n[3], const double lo[3], do
     long ncube = 0;
     mk_gcut_ c = {0};
     mk_gmap_ M = {0};
-#define MK_MT_IN_(q) (F[q] < 0)
+    unsigned char *zero = NULL;
+    if (snap >= 0) {
+        zero = calloc((size_t)nxy * n[2], 1);
+#if defined(MK_MUTATE) && MK_MUTATE == 2569
+        if (!zero) return 0;
+#endif
+        if (!zero || mk_mtet_mark_(F, n, snap, zero)) goto fail;
+    }
+#define MK_MT_IN_(q) (F[q] < 0 && (!zero || !zero[q]))
     for (int pass = 0; pass < 2; pass++) {
         if (pass && mk_gmap_init_(&M, 8 * (size_t)ncube + 512)) goto fail;
 #if defined(MK_MUTATE) && MK_MUTATE == 373
-        for (int k = 1; k + 1 < n[2]; k++) /* 373: the first layer of cubes left out: the surface open inside the box */
+        for (int k = 1 + halo; k + 1 < n[2] - halo; k++) /* 373: the first layer of cubes left out: the surface open inside the box */
 #else
-        for (int k = 0; k + 1 < n[2]; k++)
+        for (int k = halo; k + 1 < n[2] - halo; k++)
 #endif
-            for (int j = 0; j + 1 < n[1]; j++)
-                for (int i = 0; i + 1 < n[0]; i++) {
+            for (int j = halo; j + 1 < n[1] - halo; j++)
+                for (int i = halo; i + 1 < n[0] - halo; i++) {
                     const long q0 = (long)k * nxy + (long)j * nx + i;
                     int m8 = 0;
                     for (int v = 0; v < 8; v++) m8 += MK_MT_IN_(q0 + (v & 1) + (v >> 1 & 1) * nx + (v >> 2) * nxy);
@@ -185,56 +269,175 @@ static inline int mk_mtet(const float *F, const int n[3], const double lo[3], do
                             for (int y = x + 1; y < 4; y++)
                                 if (!in[x] && in[y]) inv++;
                         const int s = PSGN[p] * (inv & 1 ? -1 : 1);
-#if defined(MK_MUTATE) && MK_MUTATE == 181
+#if defined(MK_MUTATE) && MK_MUTATE == 2562
+                        const int sw = zero ? -s : s;
+#elif defined(MK_MUTATE) && MK_MUTATE == 181
                         const int sw = -s; /* 181: every triangle wound inward */
 #else
                         const int sw = s;
 #endif
-                        const long A = q[ord[0]], B = q[ord[1]], C = q[ord[2]], D = q[ord[3]];
-                        int vv[4];
-#define MK_MT_V_(x, y, slot)                                                                                                                      \
-    do {                                                                                                                                          \
-        long a_ = (x), b_ = (y);                                                                                                                  \
-        if (a_ > b_) { const long t_ = a_; a_ = b_, b_ = t_; }                                                                                    \
-        const uint64_t key_ = (uint64_t)a_ << 32 | (uint64_t)b_;                                                                                  \
-        const size_t hs_ = mk_gmap_slot_(&M, key_);                                                                                               \
-        if (M.k[hs_] == key_) slot = M.v[hs_];                                                                                                    \
-        else {                                                                                                                                    \
-            const double fa_ = F[a_], fb_ = F[b_];                                                                                                \
-            double t_ = fa_ / (fa_ - fb_);                                                                                                        \
-            MK_MT_HOLD_(t_)                                                                                                                       \
-            const long ia_[3] = {a_ % nx, a_ / nx % n[1], a_ / nxy}, ib_[3] = {b_ % nx, b_ / nx % n[1], b_ / nxy};                                \
-            double p_[3];                                                                                                                         \
-            for (int k_ = 0; k_ < 3; k_++) p_[k_] = lo[k_] + ((double)ia_[k_] + t_ * (double)(ib_[k_] - ia_[k_])) * h;                           \
-            slot = mk_gcut_v_(&c, p_);                                                                                                            \
-            M.k[hs_] = key_, M.v[hs_] = slot;                                                                                                     \
-        }                                                                                                                                         \
-    } while (0)
-                        if (m == 1) {
-                            MK_MT_V_(A, B, vv[0]); MK_MT_V_(A, C, vv[1]); MK_MT_V_(A, D, vv[2]);
-                            if (sw > 0) mk_gcut_t_(&c, vv[0], vv[1], vv[2]);
-                            else mk_gcut_t_(&c, vv[0], vv[2], vv[1]);
-                        } else if (m == 3) {
-                            MK_MT_V_(D, A, vv[0]); MK_MT_V_(D, B, vv[1]); MK_MT_V_(D, C, vv[2]);
-                            if (sw < 0) mk_gcut_t_(&c, vv[0], vv[2], vv[1]);
-                            else mk_gcut_t_(&c, vv[0], vv[1], vv[2]);
-                        } else {
-                            MK_MT_V_(A, C, vv[0]); MK_MT_V_(A, D, vv[1]); MK_MT_V_(B, D, vv[2]); MK_MT_V_(B, C, vv[3]);
-                            if (sw > 0) mk_gcut_t_(&c, vv[0], vv[1], vv[2]), mk_gcut_t_(&c, vv[0], vv[2], vv[3]);
-                            else mk_gcut_t_(&c, vv[0], vv[2], vv[1]), mk_gcut_t_(&c, vv[0], vv[3], vv[2]);
+                        static const int edges[3][4][2] = {
+                            {{0,1},{0,2},{0,3},{0,0}}, {{0,2},{0,3},{1,3},{1,2}}, {{3,0},{3,1},{3,2},{0,0}}
+                        };
+                        const int count = m == 2 ? 4 : 3;
+                        uint64_t key[4];
+                        /* Both sides negative at a face of three zero nodes: the two opposite faces
+                           bound only a zero-thickness slit. Test the other tetrahedron before emitting. */
+                        if (zero && m == 1 && zero[q[ord[1]]] && zero[q[ord[2]]] && zero[q[ord[3]]]) {
+                            const int xyz[3] = {i, j, k}, v = ord[0];
+                            long neighbour = -1;
+                            if (v == 1 || v == 2) neighbour = q[v-1] + (q[v+1] - q[v]);
+                            else if (v == 0 && xyz[PERM[p][0]] + 2 < n[PERM[p][0]])
+                                neighbour = q[3] + (q[1] - q[0]);
+                            else if (v == 3 && xyz[PERM[p][2]] > 0)
+                                neighbour = q[0] - (q[3] - q[2]);
+#if defined(MK_MUTATE) && MK_MUTATE == 2566
+                            (void)neighbour;
+#else
+                            if (neighbour >= 0 && MK_MT_IN_(neighbour)) continue;
+#endif
                         }
-#undef MK_MT_V_
+                        int vv[4] = {0};
+                        for (int e = 0; e < count; e++) {
+                            const int *ab = edges[m-1][e];
+                            key[e] = mk_mtet_key_(q[ord[ab[0]]], q[ord[ab[1]]], zero);
+                        }
+#if defined(MK_MUTATE) && MK_MUTATE == 2560
+                        const int first = zero || (key[0] != key[1] && key[1] != key[2] && key[2] != key[0]);
+#else
+                        const int first = key[0] != key[1] && key[1] != key[2] && key[2] != key[0];
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2561
+                        const int second = !zero && count == 4 && key[0] != key[2] && key[2] != key[3] && key[3] != key[0];
+#else
+                        const int second = count == 4 && key[0] != key[2] && key[2] != key[3] && key[3] != key[0];
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2567
+                        const int used = 15; /* keep vertices of collapsed faces */
+#else
+                        const int used = (first ? 7 : 0) | (second ? 13 : 0);
+#endif
+                        for (int e = 0; e < count; e++)
+                            if (used & (1 << e)) vv[e] = mk_mtet_vertex_(&c, &M, key[e], F, n, lo, h, !zero);
+                        if (first) mk_gcut_t_(&c, vv[0], vv[sw > 0 ? 1 : 2], vv[sw > 0 ? 2 : 1]);
+                        if (second) mk_gcut_t_(&c, vv[0], vv[sw > 0 ? 2 : 3], vv[sw > 0 ? 3 : 2]);
                         if (c.oom) goto fail;
                     }
                 }
     }
 #undef MK_MT_IN_
-    free(M.k), free(M.v);
+    free(zero), free(M.k), free(M.v);
     out->V = c.V, out->T = c.T, out->nv = c.nv, out->nt = c.nt;
     return 0;
 fail:
-    free(M.k), free(M.v), mk_gcut_free_(&c);
+    free(zero), free(M.k), free(M.v), mk_gcut_free_(&c);
     return -1;
+}
+
+/* The field F's surface by marching tetrahedra: nodes lo + h (i, j, k), index (k n1 + j) n0 + i (mk_sdf's layout),
+   negative inside. Out: out->V, out->T malloc'd (closed and outward inside the box; keep NULL). Returns 0, or -1 for a
+   size under 2, more nodes than fit, h not positive and finite, a non-finite lo or far corner lo + (n - 1) h,
+   insufficient coordinate resolution for the snapped edge fractions, or no
+   memory (out then empty). A NaN node counts as outside. */
+static inline int mk_mtet(const float *F, const int n[3], const double lo[3], double h, mk_gmesh *out)
+{
+    return mk_mtet_core_(F, n, lo, h, -1, 0, out);
+}
+
+enum { MK_MTET_SINGULAR = 1 };
+
+static inline int mk_mtet_box_edge_(const mk_gmesh *m, int v, int w, const double *lo, const double *hi)
+{
+    if (!lo) return 0;
+    const double *a = m->V + 3*(size_t)v, *b = m->V + 3*(size_t)w;
+    for (int k = 0; k < 3; k++)
+        if (a[k] == b[k] && (a[k] == lo[k] || a[k] == hi[k])) return 1;
+    return 0;
+}
+
+/* At each v, a triangle (v,b,c) contributes the directed link b -> c. A regular vertex has one
+   cycle, or one path whose two free edges lie on the box. Null bounds require closed fans. */
+static inline int mk_mtet_regular_(const mk_gmesh *m, const double *lo, const double *hi)
+{
+    if (!m->nt) return m->nv ? MK_MTET_SINGULAR : 0;
+    typedef struct { int from, to, incoming; } link;
+    if ((size_t)m->nt > SIZE_MAX / (3*sizeof(link))) return -1;
+    link *links = malloc(3*(size_t)m->nt*sizeof *links);
+    size_t *end = calloc((size_t)m->nv+1,sizeof *end), *slot = calloc((size_t)m->nv,sizeof *slot);
+    int rc = -1;
+    if (!links || !end || !slot) goto done;
+    for (size_t i = 0; i < 3*(size_t)m->nt; i++) end[m->T[i]+1]++;
+    for (int v = 0; v < m->nv; v++) end[v+1] += end[v];
+    rc = MK_MTET_SINGULAR;
+    for (int t = 0; t < m->nt; t++) {
+        const int *tri = m->T + 3*(size_t)t;
+        if (mk_tri_flat_(m->V + 3*(size_t)tri[0], m->V + 3*(size_t)tri[1], m->V + 3*(size_t)tri[2])) goto done;
+        for (int k = 0; k < 3; k++) links[end[tri[k]]++] = (link){tri[(k+1)%3],tri[(k+2)%3],0};
+    }
+    /* Filling the lists advanced each start to its end. Slots are one-based, so older groups need no clearing. */
+    for (int v = 0; v < m->nv; v++) {
+        const size_t begin = v ? end[v-1] : 0, stop = end[v];
+        if (begin == stop) goto done;
+        for (size_t i = begin; i < stop; i++) {
+            if (slot[links[i].from] > begin) goto done;
+            slot[links[i].from] = i+1;
+        }
+        int starts = 0, ends = 0;
+        for (size_t i = begin; i < stop; i++) {
+            const size_t next = slot[links[i].to];
+            if (next > begin) {
+                if (links[next-1].incoming++) goto done;
+            } else if (++ends > 1 || !mk_mtet_box_edge_(m,v,links[i].to,lo,hi)) goto done;
+        }
+        size_t start = begin;
+        for (size_t i = begin; i < stop; i++)
+            if (!links[i].incoming) {
+                if (++starts > 1 || !mk_mtet_box_edge_(m,v,links[i].from,lo,hi)) goto done;
+                start = i;
+            }
+        size_t count = 0, cur = start;
+        do {
+            count++;
+            const size_t next = slot[links[cur].to];
+            if (next <= begin) break;
+            cur = next-1;
+        } while (cur != start);
+#if defined(MK_MUTATE) && MK_MUTATE == 2568
+        (void)count; /* accept separate fans at a shared node */
+#else
+        if (count != stop-begin) goto done;
+#endif
+    }
+    rc = 0;
+done:
+    free(slot); free(end); free(links);
+    return rc;
+}
+
+/* As mk_mtet on a finite field. A node within snap of an original edge crossing (fraction of that edge)
+   takes value zero on every incident tetrahedron. A zero node is one shared vertex. Other crossings use
+   t = Fa / (Fa - Fb) unchanged. Zero is outside. snap in [0, 0.5), 0 for exact interpolation of F,
+   MK_MTET_SNAP_DEFAULT (0.1) for regularization. In exact arithmetic |2A| >= snap^2 h^2 / sqrt(3).
+   A snapped node lies within sqrt(3) snap h of some original crossing. A plane can move and nearby sheets
+   can meet at a node or edge. Returns MK_MTET_SINGULAR when the surface has a branched or disconnected
+   vertex fan, an interior rim or a face that rounds flat, -1 on invalid input or allocation failure. Either refusal leaves out empty. */
+static inline int mk_mtet_snap(const float *F, const int n[3], const double lo[3], double h, double snap, mk_gmesh *out)
+{
+    if (!out) return -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 2563
+    const int valid = snap > 0 && snap < 0.5;
+#elif defined(MK_MUTATE) && MK_MUTATE == 2564
+    const int valid = snap >= 0 && snap <= 0.5;
+#else
+    const int valid = snap >= 0 && snap < 0.5;
+#endif
+    if (!n || !lo || !valid) { memset(out, 0, sizeof *out); return -1; }
+    if (mk_mtet_core_(F, n, lo, h, snap, 0, out)) return -1;
+    double hi[3];
+    for (int k = 0; k < 3; k++) hi[k] = lo[k] + (n[k]-1)*h;
+    const int status = mk_mtet_regular_(out, lo, hi);
+    if (status) mk_gmesh_free(out);
+    return status;
 }
 
 typedef double (*mk_graft_psi)(const double *p, void *ctx);
@@ -263,8 +466,7 @@ typedef struct {
     double inverted_vol;                 /* their volume, summed (of the other sign) */
     int ndropped;                       /* pieces dropped */
     double dropped_abs;                  /* their volumes' sizes summed (dropped_vol, signed, can cancel) */
-    long zero_area;                      /* new triangles of zero area (twice the area under 1e-6 e^2, e S's mean edge: on
-                                            a body mesh in metres with edges of 1 mm or more, at least as strict as meshcheck's 1e-12 m^2) */
+    long zero_area;                      /* new triangles with twice the area under 1e-6 e^2, e S's mean edge */
     long cross0, cross1;                 /* crossing pairs with a changed triangle: S's (one not kept whole), the result's (one
                                             not S's own) */
     long pinched;                        /* vertices whose triangles make more than one fan */
@@ -410,8 +612,8 @@ static inline int mk_graft_init(mk_graft *g, const double *V, int nv, const int 
 #if !(defined(MK_MUTATE) && MK_MUTATE == 372) /* 372: a vertex just off the seam left on its side */
     /* a vertex just off the seam (its psi under about 1 % of the way to a neighbour's across it: |pa| < 0.0101 |pb|)
        goes to the side most of its neighbours are on: S's cut circles such a vertex at 1 % of its edges, and on the other side that detour is an
-       inlet round most of it, which the patch's fans fold over (a muscle cut against a thin membrane: a vertex 16-30 um
-       inside it, 4 crossing pairs); on their side the detour spans its few neighbours across, under half a turn */
+       inlet round most of it, which the patch's fans can fold over. On the neighbors' side the detour spans
+       fewer edges and turns through less than half a turn. */
     int *side = calloc((size_t)nv, sizeof *side);
     unsigned char *nr = calloc((size_t)nv, 1);
     if (!side || !nr) { free(side), free(nr), mk_graft_free(g); return -1; }
@@ -441,9 +643,8 @@ static inline double mk_graft_psi_p_(const mk_graft *g, const double *p)
 /* a surface cut at psi = 0, the side sgn psi > 0 kept: the kept vertices (map), then the cut points; rim edges a -> b
    with their triangle. g NULL (S): the cut points linear in psi, held between 1 % and 99 % of their edge; else (the
    patch) bisected on the patch's psi (8 steps), held between 10 % and 90 %, as mk_mtet's vertices are. So no piece of
-   a cut triangle has under 1e-4 of its area (S's) or 1e-2 (the patch's): a vertex just off the seam left slivers of
-   1e-12 m^2 on body meshes, and at 1 % a patch of 0.5 mm cells still left pieces 3-6 um across. The seam moves by
-   that share of an edge at most, well inside snap. */
+   a cut triangle has under 1e-4 of its area (S's) or 1e-2 (the patch's). This avoids tiny slivers from a vertex
+   just off the seam. The seam moves by at most that share of an edge, well inside snap. */
 static inline int mk_graft_clip_(const double *V, int nv, const int *T, int nt, const double *psi, double sgn, const mk_graft *g, mk_gcut_ *c)
 {
     memset(c, 0, sizeof *c);
@@ -628,7 +829,7 @@ static inline int mk_graft_follow_(double *V, int nv, const int *T, int nt, cons
         hk[i_] = (key), hv[i_] = (val);                                                                                                           \
     } while (0)
     for (int v = 0; v < nv; v++) {
-        dist[v] = rim[v] ? 0 : INFINITY, src[v] = rim[v] ? v : -1;
+        dist[v] = rim[v] ? 0 : (double)INFINITY, src[v] = rim[v] ? v : -1;
         if (rim[v]) MK_GF_PUSH_(0.0, v);
     }
     while (hn) {
@@ -797,7 +998,7 @@ static inline int mk_graft_stitch(const mk_graft *g, const double *PV, int pnv, 
         const int p = CP.E[3 * (size_t)e2];
         if (pe[p] >= 0) continue;
         const double *x = CP.V + 3 * (size_t)p;
-        double bd = INFINITY, bq[3] = {0, 0, 0}, bt = 0, l2s = 0;
+        double bd = (double)INFINITY, bq[3] = {0, 0, 0}, bt = 0, l2s = 0;
         int be = -1;
         for (int e = 0; e < CS.ne; e++) {
             const double *a = CS.V + 3 * (size_t)CS.E[3 * (size_t)e], *c = CS.V + 3 * (size_t)CS.E[3 * (size_t)e + 1];
@@ -1218,11 +1419,9 @@ static inline int mk_graft_stitch(const mk_graft *g, const double *PV, int pnv, 
             }
         }
     }
-    /* the faults, each a bit; rc the first by precedence. 2: the kept piece wound against S, or pieces wound against S
-       holding over 1 % of its volume: the stitch turned part of the mesh inside out (where a stitch broke the result, 1
-       to 70 %; the rounding specks of a clean stitch, under 0.1 %); it comes first, since an inverted piece is often
-       open too, and rc 1 would hide it. 3: pieces dropped holding over 1 % of S's volume (a cut that split a muscle
-       dropped 22 % of it) */
+    /* Inversion (rc 2) has precedence. The retained piece is wound against S, or inverted pieces total
+       over 1 % of the retained piece's absolute volume. A split (rc 3) means the dropped pieces total
+       over 1 % of S's absolute volume. */
 #if defined(MK_MUTATE) && MK_MUTATE == 204
     const int inv = 0; /* 204: a kept piece wound against S passes */
 #elif defined(MK_MUTATE) && MK_MUTATE == 210

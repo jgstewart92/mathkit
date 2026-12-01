@@ -10,8 +10,7 @@
    and 0.38 of each), and both is the same either way. Accuracy: a smooth solid's volume to O(h^2) relative, with an
    error of about the boundary length times h in a cross-section when a face lies along the line (a box aligned with the
    axis). Measured: the lens of two unit spheres at h 0.02 within 0.08 %; with MK_OVL_ALL each sphere's volume within
-   0.015 % of its mesh's signed volume, and a gut wall's (1690 ml) and an airway wall's (139 ml) at h 0.2 mm within
-   0.010 % and 0.038 %. Header only, C23. */
+   0.015 % of its mesh's signed volume. Header only, C23. */
 #ifndef MK_OVL_H
 #define MK_OVL_H
 #include "mk_geom.h"

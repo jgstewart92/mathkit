@@ -10,7 +10,18 @@
    a pinched vertex (rc 1), and the refusals with their reasons. With a folder argument the results are written there
    for test/check.sh's meshcheck. */
 #include "../include/mk_dec.h"
+static int snap_alloc_fail = -1;
+static int snap_fail(void) { return snap_alloc_fail >= 0 && snap_alloc_fail-- == 0; }
+static void *snap_malloc(size_t n) { return snap_fail() ? NULL : malloc(n); }
+static void *snap_calloc(size_t n, size_t z) { return snap_fail() ? NULL : calloc(n,z); }
+static void *snap_realloc(void *p, size_t n) { return snap_fail() ? NULL : realloc(p,n); }
+#define malloc snap_malloc
+#define calloc snap_calloc
+#define realloc snap_realloc
 #include "../include/mk_graft.h"
+#undef malloc
+#undef calloc
+#undef realloc
 #include "../include/mk_sdf.h"
 #include "t.h"
 #include "tmesh.h"
@@ -184,6 +195,166 @@ static void range_rows(void)
     CHECK(r == -1, "mk_mtet with lo 2^60 and h 1 (an edge's fraction of h not held by a coordinate): %d (-1)", r);
     if (!r) mk_gmesh_free(&M);
 }
+static void snapped_rows(void)
+{
+    const double lo[3] = {-4,-4,-4};
+    const int n[3] = {9,9,9};
+    float f[729], saved[729];
+    mk_gmesh m = {0}, held = {0};
+    for (int k = 0; k < 9; k++)
+        for (int q = 0; q < 81; q++) f[81*k+q] = (float)(abs(k-4)-2);
+    int rc = mk_mtet_snap(f,n,lo,1,MK_MTET_SNAP_DEFAULT,&m);
+    double err = 0;
+    for (int v = 0; v < m.nv; v++) err = fmax(err,fabs(fabs(m.V[3*v+2])-2));
+    CHECK(!rc && m.nv == 162 && m.nt == 256 && err == 0,
+          "snap slab at grid nodes: %d shared vertices, %d faces, max plane error %.3g h",m.nv,m.nt,err);
+    mk_gmesh_free(&m);
+    for (int q = 0; q < 729; q++) f[q] -= 0.03125f;
+    for (int mode = 0; mode < 2; mode++) {
+        const double fraction = mode ? MK_MTET_SNAP_DEFAULT : 0;
+        rc = mk_mtet_snap(f,n,lo,1,fraction,&m);
+        err = 0;
+        for (int v = 0; v < m.nv; v++) err = fmax(err,fabs(fabs(m.V[3*v+2])-2.03125));
+        CHECK(!rc && m.nt && err == (mode ? 0.03125 : 0),
+              "snap slab 1/32 cell off node, fraction %.1f: max plane error %.6f h",fraction,err);
+        mk_gmesh_free(&m);
+    }
+    for (int k = 0; k < 9; k++) for (int j = 0; j < 9; j++) for (int i = 0; i < 9; i++)
+        f[i+9*j+81*k] = (float)((i-4) + 2*(j-4) + 4*(k-4) - 0.125);
+    rc = mk_mtet_snap(f,n,lo,1,0,&m);
+    err = 0;
+    for (int v = 0; v < m.nv; v++) {
+        const double *p = m.V + 3*v;
+        err = fmax(err,fabs(p[0]+2*p[1]+4*p[2]-0.125));
+    }
+    CHECK(!rc && m.nt && err < 1e-13,"snap tilted affine plane, fraction zero: every crossing on the plane to rounding");
+    mk_gmesh_free(&m);
+
+    for (int q = 0; q < 729; q++) f[q] = -1;
+    f[364] = 0;
+    rc = mk_mtet_snap(f,n,lo,1,0.1,&m);
+    CHECK(!rc && !m.nv && !m.nt,"snap isolated zero in solid: no orphan vertex or collapsed face");
+    mk_gmesh_free(&m);
+
+    int found = 0;
+    const int centre = 364;
+    for (int dir = 1; dir <= 7; dir++) for (int side = -1; side <= 1; side += 2)
+        for (int sign = -1; sign <= 1; sign += 2) {
+            const int d = (dir&1) + 9*((dir>>1)&1) + 81*(dir>>2);
+            for (int q = 0; q < 729; q++) f[q] = (float)(sign*8);
+            f[centre] = (float)sign;
+            f[centre + side*d] = (float)(-7*sign);
+            int hits = 0;
+            if (!mk_mtet_snap(f,n,lo,1,0.125,&m))
+                for (int v = 0; v < m.nv; v++) hits += m.V[3*v] == 0 && m.V[3*v+1] == 0 && m.V[3*v+2] == 0;
+            found += hits == 1;
+            mk_gmesh_free(&m);
+        }
+    CHECK(found == 28,"snap inclusive threshold, both signs on all 14 incident directions: %d/28 shared nodes",found);
+    for (int q = 0; q < 729; q++) f[q] = -1;
+    for (int j = 0; j < 9; j++) for (int i = 0; i < 9; i++) f[i+9*j+324] = 0;
+    rc = mk_mtet_snap(f,n,lo,1,0.1,&m);
+    CHECK(!rc && !m.nv && !m.nt,"snap zero-thickness slit in solid: %d vertices and %d faces",m.nv,m.nt);
+    mk_gmesh_free(&m);
+
+    for (int q = 0; q < 729; q++) f[q] = 8;
+    f[centre] = 0; f[centre-1] = f[centre+1] = -8;
+    rc = mk_mtet_snap(f,n,lo,1,0.1,&m);
+    CHECK(rc == MK_MTET_SINGULAR && !m.V && !m.T && !m.nv && !m.nt,
+          "snap two solids meeting at one zero node: disconnected fans refused, output empty");
+    mk_gmesh_free(&m);
+    for (int q = 0; q < 729; q++) f[q] = FLT_MAX;
+    f[centre] = -FLT_MIN;
+    rc = mk_mtet_snap(f,n,lo,1,0,&m);
+    CHECK(rc == MK_MTET_SINGULAR && !m.nv && !m.nt,
+          "snap crossings rounding to one coordinate: flat faces refused");
+    mk_gmesh_free(&m);
+    for (int q = 0; q < 729; q++) f[q] = 0.5f;
+    f[centre-1] = -128; f[centre] = 8; f[centre+1] = -0.5f;
+    unsigned char z[729] = {0};
+    const int mark = mk_mtet_mark_(f,n,0.1,z);
+    CHECK(!mark && !z[centre-1] && z[centre] && z[centre+1],
+          "snap adjacent nodes are simultaneously marked from the original field");
+    const int big[3] = {23,23,23};
+    const double origin[3] = {-11,-11,-11};
+    float field[23*23*23];
+    for (int cylinder = 0; cylinder <= 1; cylinder++) {
+        const double R = 7.375, cx = 0.1875, cy = -0.125, cz = 0.25;
+        for (int k = 0; k < 23; k++) for (int j = 0; j < 23; j++) for (int i = 0; i < 23; i++) {
+            const double x = i-11-cx, y = j-11-cy, zc = k-11-cz;
+            field[i+23*(j+23*k)] = (float)(cylinder ? fmax(hypot(x,y)-R,fabs(zc)-5.5) : sqrt(x*x+y*y+zc*zc)-R);
+        }
+        rc = mk_mtet(field,big,origin,1,&held);
+        int ok = !rc;
+        double rms[3] = {0}, worst[3] = {0}, amin = 0;
+        for (int mode = 0; mode < 3; mode++) {
+            mk_gmesh *g = mode ? &m : &held;
+            if (mode) ok &= !mk_mtet_snap(field,big,origin,1,mode == 1 ? 0.1 : 0,&m);
+            int used = 0;
+            for (int v = 0; v < g->nv; v++) {
+                const double *p = g->V + 3*v;
+                const double x = p[0]-cx, y = p[1]-cy, zc = p[2]-cz;
+                if (cylinder && fabs(zc) > 2.5 /* stay clear of the end caps' field */) continue;
+                const double e = (cylinder ? hypot(x,y) : sqrt(x*x+y*y+zc*zc))-R;
+                rms[mode] += e*e; worst[mode] = fmax(worst[mode],fabs(e)); used++;
+            }
+            ok &= used > 0;
+            if (used) rms[mode] = sqrt(rms[mode]/used);
+            if (mode == 1) {
+                long small; int chi;
+                amin = min2a(g->V,g->T,g->nt,0.01-1e-14,&small);
+                ok &= !small && closed(g->V,g->nv,g->T,g->nt,&chi) && chi == 2
+                      && !pinched(g->nv,g->T,g->nt) && tm_volume(g->V,g->T,g->nt) > 0;
+            }
+            if (mode) mk_gmesh_free(&m);
+        }
+        CHECK(ok && worst[1] < 0.25 && worst[2] < 0.07 && rms[2] < rms[0],
+              "snap %s, radius errors (held/snapped/exact) RMS %.5f/%.5f/%.5f h, max %.5f/%.5f/%.5f h; closed outward, minimum |2A| %.5f h^2",
+              cylinder ? "cylinder" : "sphere",rms[0],rms[1],rms[2],worst[0],worst[1],worst[2],amin);
+        mk_gmesh_free(&held);
+    }
+    int bad = 0, total = 0;
+#define SNAP_BAD(expr) do { total++; bad += (expr) == -1 && !m.V && !m.T && !m.keep && !m.nt && !m.nv; mk_gmesh_free(&m); } while (0)
+    const int small[3] = {9,1,9}, huge[3] = {INT_MAX,9,9};
+    const double inf[3] = {0,INFINITY,0}, coarse[3] = {0x1p60,0,0};
+    SNAP_BAD(mk_mtet_snap(NULL,n,lo,1,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,NULL,lo,1,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,NULL,1,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,small,lo,1,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,huge,lo,1,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,lo,0,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,lo,NAN,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,lo,INFINITY,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,lo,DBL_MAX,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,inf,1,0.1,&m));
+    SNAP_BAD(mk_mtet_snap(f,n,coarse,1,0.1,&m));
+    const double unresolved[3] = {0x1p43,0,0};
+    SNAP_BAD(mk_mtet_snap(f,n,unresolved,1,0.0001,&m));
+    const double invalid[] = {-1,NAN,0.5,INFINITY};
+    for (int i = 0; i < 4; i++) SNAP_BAD(mk_mtet_snap(f,n,lo,1,invalid[i],&m));
+    const float nonfinite[] = {NAN,INFINITY,-INFINITY};
+    for (int i = 0; i < 3; i++) { f[728] = nonfinite[i]; SNAP_BAD(mk_mtet_snap(f,n,lo,1,0.1,&m)); }
+    CHECK(bad == total && mk_mtet_snap(f,n,lo,1,0.1,NULL) == -1,
+          "snap invalid field, fraction, box, scale or storage: %d/%d empty refusals and null output refused",bad,total);
+#undef SNAP_BAD
+    for (int q = 0; q < 729; q++) f[q] = 12;
+    f[centre] = -8;
+    memcpy(saved,f,sizeof f);
+    int failed = 0, attempts = 0;
+    for (int a = 0; a < 24; a++) {
+        snap_alloc_fail = a;
+        rc = mk_mtet_snap(f,n,lo,1,0.1,&m);
+        snap_alloc_fail = -1;
+        if (!rc) break;
+        failed += rc == -1 && !m.nv && !m.nt && !m.V && !m.T;
+        attempts++;
+        mk_gmesh_free(&m);
+    }
+    CHECK(!rc && m.nt && failed == attempts && attempts >= 5 && !memcmp(saved,f,sizeof f),
+          "snap field preserved and output empty at each of %d allocation failures",attempts);
+    mk_gmesh_free(&m);
+}
+
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -625,5 +796,6 @@ int main(int argc, char **argv)
     }
     mk_gmesh_free(&O), mk_gmesh_free(&P), free(To), free(PV), mk_graft_free(&G), mk_sdf_free(&g), tm_free(&S);
     range_rows();
+    snapped_rows();
     return wrong;
 }

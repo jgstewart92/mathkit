@@ -254,6 +254,140 @@ static void range_rows(void)
     }
     CHECK(!bad && !over, "grown to targets 1.1 to 1.6 times its volume: %d of 6 past the target (the most %.9g of it), %d failed", over, worst, bad);
 }
+static void snapped_refit_rows(void)
+{
+    mk_refit_opts o;
+    mk_refit_defaults(&o,1);
+    CHECK(o.snap == 0,"snap refit defaults to held extraction");
+    o.h = 0.25; o.thin = 0; o.gap_h = 0; o.vmin = 0; o.dec_h = 0;
+    {   /* At the shared face x=0, the neighbour at x=1 is also zero only because of x=2. */
+        enum { halo = MK_REFIT_SNAP_HALO_, side = 3+2*halo };
+        const int grid[3] = {side,side,side};
+        const double origin[3] = {-2-halo,-halo,-halo};
+        float field[side*side*side];
+        for (int i = 0; i < side*side*side; i++) {
+            const int x = i%side-2-halo;
+            field[i] = x < 0 ? -8 : x == 0 ? 0 : x == 1 ? -1 : 16;
+        }
+        mk_gmesh tile;
+        const int status = mk_mtet_core_(field,grid,origin,1,0.1,halo,&tile);
+        int flat = 1;
+        for (int v = 0; v < tile.nv; v++) flat &= tile.V[3*v] == 0;
+        CHECK(!status && flat && tile.nv == 9 && tile.nt == 8,
+              "snap tile boundary beside a zero plateau: %d shared vertices, %d outward faces",tile.nv,tile.nt);
+        mk_gmesh_free(&tile);
+    }
+    const double box_lo[3] = {-2,-2,-1}, dims[3] = {4,4,1.234375};
+    tm_mesh box = {0};
+    tm_box(&box,box_lo,dims,1);
+    mk_gmesh m = {0};
+    mk_refit_report r;
+    const double fractions[3] = {0.03125, 0.125, MK_REFIT_SNAP_EXACT};
+    for (int i = 0; i < 3; i++) {
+        o.snap = fractions[i];
+        const int status = mk_refit(box.V,box.nv,box.T,box.nt,NULL,0,&o,&m,&r);
+        double top = -INFINITY;
+        for (int v = 0; v < m.nv; v++) {
+            const double *p = m.V+3*v;
+            if (fabs(p[0]) < 1 && fabs(p[1]) < 1) top = fmax(top,p[2]);
+        }
+        CHECK(status == MK_REFIT_OK && clean(&m) && r.gap == o.gap && fabs(top-(i == 1 ? 0.25 : 0.234375)) < 1e-10,
+              "snap refit fraction %.5f: flat face at %.6f, field gap %.3f mm independent of h",o.snap,top,r.gap);
+        mk_gmesh_free(&m);
+    }
+    const double invalid[] = {-0.1,0.5,1,INFINITY,NAN};
+    int refused = 0;
+    mk_refit_obj bx;
+    mk_refit_obj_init(&bx,box.V,box.nv,box.T,box.nt,1);
+    mk_refit_pair pr;
+    for (int i = 0; i < 5; i++) {
+        o.snap = invalid[i];
+        refused += mk_refit(box.V,box.nv,box.T,box.nt,NULL,0,&o,&m,&r) == -1 && !m.nt && !m.V;
+        refused += mk_refit_check(&bx,&bx,&o,&pr) == -1;
+        mk_gmesh_free(&m);
+    }
+    o.snap = 0.1;
+    o.gap = NAN;
+    refused += mk_refit_check(&bx,&bx,&o,&pr) == -1;
+    CHECK(refused == 11,"snap refit and contact checker: %d/11 invalid option refusals",refused);
+    mk_refit_obj_free(&bx); tm_free(&box);
+
+    tm_mesh a = {0}, b = {0};
+    sheet(&a,0,0,0,2,1); sheet(&b,0,0,0.0625,2,1);
+    mk_refit_obj oa, ob;
+    mk_refit_obj_init(&oa,a.V,a.nv,a.T,a.nt,0); mk_refit_obj_init(&ob,b.V,b.nv,b.T,b.nt,0);
+    o.gap = 0.07; o.gap_ok = 0.05; o.reach = 0.01;
+    const double on[3] = {0,0,0}, near[3] = {0,0,0x1p-51};
+    CHECK(mk_refit_node_distance_(0x1p-51,0x1p-49,&oa.B,0,on) == 0 &&
+          mk_refit_node_distance_(0x1p-51,0x1p-49,&oa.B,0,near) == 0x1p-51,
+          "snap exact refit: a point on a triangle and a nearby off-face point stay distinct");
+    const int s0 = mk_refit_check(&oa,&ob,&o,&pr);
+    const double g0 = pr.gap; const int checked = pr.tested;
+    o.gap = 0.01; o.gap_ok = 0.07; o.reach = 2;
+    const int s1 = mk_refit_check(&oa,&ob,&o,&pr);
+    CHECK(s0 == 1 && checked && s1 == 1 && g0 == 0.0625 && pr.gap == g0,
+          "snap face clearance uses the larger of gap and gap_ok even beyond reach: two sheets %.4f mm apart",g0);
+    mk_refit_obj_free(&oa); mk_refit_obj_free(&ob); tm_free(&a); tm_free(&b);
+
+    const double c0[3] = {0,0,0}, c1[3] = {1.5,0,0};
+    tm_sphere(&a,1,c0,4); tm_sphere(&b,1,c1,4);
+    mk_refit_obj_init(&ob,b.V,b.nv,b.T,b.nt,1);
+    mk_refit_defaults(&o,1); o.h = 0.1; o.thin = 0; o.snap = MK_MTET_SNAP_DEFAULT; o.gap_h = 0;
+    const int st = mk_refit(a.V,a.nv,a.T,a.nt,&ob,1,&o,&m,&r);
+    CHECK(st == MK_REFIT_OK && clean(&m) && !r.contacts && r.least_gap >= o.gap,
+          "snap overlapping balls: least face gap %.4f mm against %.2f after %d tries",r.least_gap,o.gap,r.tries);
+    mk_gmesh_free(&m); mk_refit_obj_free(&ob); tm_free(&b);
+    sheet(&b,0,0,0.003,3,24);
+    mk_refit_obj_init(&ob,b.V,b.nv,b.T,b.nt,0);
+    const int ss = mk_refit(a.V,a.nv,a.T,a.nt,&ob,1,&o,&m,&r);
+    const double gap = m.nt ? gapbf(m.V,m.nv,b.V,b.T,b.nt) : -1;
+    CHECK(ss == MK_REFIT_OK && clean(&m) && r.pieces_out == 2 && gap >= o.gap && r.least_gap >= o.gap,
+          "snap ball split by an open sheet: %d pieces, measured gap %.4f mm against %.2f",r.pieces_out,gap,o.gap);
+    mk_gmesh_free(&m); mk_refit_obj_free(&ob); tm_free(&a); tm_free(&b);
+
+    /* An oblique capped tube crosses a tile seam. A box clips the same side along its length. */
+    enum { sides = 20 };
+    for (int end = 0; end < 2; end++) {
+        const double x = end ? 8.21 : -7.67;
+        tm_vert(&a,x,0.02*x,0.03*x);
+        for (int j = 0; j < sides; j++) {
+            const double angle = 2*T_PI*j/sides;
+            tm_vert(&a,x,0.02*x+0.51*cos(angle),0.03*x+0.51*sin(angle));
+        }
+    }
+    for (int j = 0; j < sides; j++) {
+        const int k = 1+j, l = 1+(j+1)%sides, u = sides+1;
+        tm_tri(&a,0,l,k); tm_tri(&a,u,u+k,u+l);
+        tm_tri(&a,k,l,u+l); tm_tri(&a,k,u+l,u+k);
+    }
+    const double wall_lo[3] = {-10,0.35,-2}, wall_size[3] = {20,2,4};
+    tm_box(&b,wall_lo,wall_size,1);
+    mk_refit_obj_init(&ob,b.V,b.nv,b.T,b.nt,1);
+    o.h = 0.18; o.gap = 0.07; o.thin = 0; o.vmin = 0.01; o.dec_h = 0.2;
+    uint64_t bytes[2]; int ok = 1;
+#ifdef _OPENMP
+    const int threads = omp_get_max_threads();
+#endif
+    for (int pass = 0; pass < 2; pass++) {
+#ifdef _OPENMP
+        omp_set_num_threads(pass+1);
+#endif
+        const int status = mk_refit(a.V,a.nv,a.T,a.nt,&ob,1,&o,&m,&r);
+        double ymax = -INFINITY;
+        for (int v = 0; v < m.nv; v++) ymax = fmax(ymax,m.V[3*v+1]);
+        bytes[pass] = hashm(&m);
+        const long padded = MK_REFIT_TILE+5;
+        ok &= status == MK_REFIT_OK && clean(&m) && r.pieces_out == 1 && !r.lost && r.tiles > 1
+            && r.nodes == r.tiles*padded*padded*padded && wall_lo[1]-ymax >= o.gap && r.least_gap >= o.gap;
+        mk_gmesh_free(&m);
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    CHECK(ok && bytes[0] == bytes[1],"snap thin tube beside a wall: %d piece across %ld tiles, gap %.4f mm, closed outward and repeatable",r.pieces_out,r.tiles,r.least_gap);
+    mk_refit_obj_free(&ob); tm_free(&a); tm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     tm_dir = argc > 1 ? argv[1] : NULL;
@@ -813,5 +947,6 @@ int main(int argc, char **argv)
     }
     mk_refit_obj_free(&ob), mk_refit_obj_free(&oa), tm_free(&A), tm_free(&Bm);
     range_rows();
+    snapped_refit_rows();
     return wrong;
 }

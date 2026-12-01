@@ -148,7 +148,7 @@ static inline int mk_hull2(const double *P, int n, int *h, int *nlow)
 /* the hull's perimeter: the edges in the order of h, the closing one last; NaN for nh < 0 */
 static inline double mk_hull2_perimeter(const double *P, const int *h, int nh)
 {
-    if (nh < 0 || (nh > 0 && (!P || !h))) return NAN;
+    if (nh < 0 || (nh > 0 && (!P || !h))) return (double)NAN;
     double s = 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 768
     for (int i = 0; i + 1 < nh; i++) { /* planted fault: the closing edge left out */
@@ -172,10 +172,10 @@ static inline double mk_hull2_seg_(const double *a, const double *b, const doubl
    the boundary, positive outside; NaN for nh < 1 or a coordinate of q not finite or past 2^500 */
 static inline double mk_hull2_dist(const double *P, const int *h, int nh, const double *q)
 {
-    if (nh < 1 || !P || !h || !q || !(fabs(q[0]) <= 0x1p500) || !(fabs(q[1]) <= 0x1p500)) return NAN;
+    if (nh < 1 || !P || !h || !q || !(fabs(q[0]) <= 0x1p500) || !(fabs(q[1]) <= 0x1p500)) return (double)NAN;
     const double *p0 = P + 2 * (size_t)h[0];
     if (nh == 1) return hypot(q[0] - p0[0], q[1] - p0[1]);
-    double d = INFINITY;
+    double d = (double)INFINITY;
     int out = 0, on = 0;
     for (int i = 0; i < nh; i++) {
         const double *a = P + 2 * (size_t)h[i], *b = P + 2 * (size_t)h[(i + 1) % nh];

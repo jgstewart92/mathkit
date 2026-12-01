@@ -1,5 +1,5 @@
 /* mathkit: a closed triangle mesh cut along planes into closed pieces that join exactly. Header only, C23.
-   Each cut is a plane, a point P on it and a normal N. Two calls choose which of the plane's loops (the closed curves in
+   Each cut is a plane, a point P on it and a normal N. The simple-cap calls choose which of the plane's loops (the closed curves in
    which it meets the surface) are cut:
      mk_cut_loops  only the loop that winds round P in the plane, the one of least area if several do; other loops of the
                    same plane (other coils of a tube) stay whole. It must reach no farther than rmax from P, and no other
@@ -36,6 +36,17 @@
    Not checked here: a cap crossing the surface or another cap (a plane grazing the surface beside the loop). Run a mesh
    check on the pieces. (A checker that reads exactly coplanar triangles near each other as crossing will find such
    pairs among a cap's own triangles written at full precision.)
+   mk_cut_clip_holes and mk_cut_loops_holes use the same arguments and output, with material on alternate sides of
+   nested contours at every depth. A selected cut takes the innermost filled region enclosing P, including its immediate
+   holes. A P in a bore selects the material around it. A P on the boundary has no selection. The outside contour must
+   fit rmax. Shift and step work as in mk_cut_loops. Each filled region has one constrained Delaunay cap on its own
+   boundary vertices. capk names its outer loop; all bounding loops report the joined regions in side. These calls
+   keep the original vertices and use unclamped edge intersections. An exactly incident vertex retains its index and
+   is listed in snapped. A coplanar surface face belongs to the nonpositive side. Tangency alone gives MK_CUT_NOLOOP.
+   Touching or crossing contours and projected coordinates requiring more than 500 common-grid bits give MK_CUT_CAP.
+   An unrepresentable constrained cap also gives MK_CUT_CAP. Each piece must pass mk_bvh_crossings or the call gives
+   MK_CUT_SPLIT, including near-coplanar pairs the binary64 crossing test counts. mk_cut_probe_loop reports the
+   simple-cap selection.
    The input: a closed manifold, consistently wound (each edge in two triangles, used once each way). Single-threaded;
    memory about 90 bytes a triangle and 8 a vertex for each cut (a 13.9 M-triangle mesh in 8 cuts: 1.8 GB beside its
    input). Units are the caller's; every MADE UP default is mk_cut_defaults'. */
@@ -47,6 +58,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mk_geom.h"
+#include "mk_poly2_mesh.h"
 
 enum { MK_CUT_OK = 0, MK_CUT_OPEN = 1, MK_CUT_NOLOOP = 2, MK_CUT_FAR = 3, MK_CUT_NESTED = 4, MK_CUT_CROSS = 5, MK_CUT_REGIONS = 6, MK_CUT_CAP = 7, MK_CUT_SPLIT = 8 };
 
@@ -70,9 +83,9 @@ typedef struct {
     int *T; int nt;           /* the split surface */
     int *reg; int nreg;       /* per triangle of T: its region */
     int *capT; int ncapt;     /* cap triangles, as the - side's region takes them (+N of their plane for an outward input) */
-    int *capk;                /* per cap triangle: its loop */
+    int *capk;                /* per cap triangle: its outer loop */
     int nloop;
-    int *loopk;               /* per loop: its cut (plane) */
+    int *loopk;               /* per loop: its cut (plane), including the hole boundaries of a selected section */
     int *side;                /* per loop: [2 l] the region on the - side, [2 l + 1] on the + side */
     int *loopn;               /* per loop: its steps (crossed triangles) */
     double *loopr, *looparea; /* per loop: its farthest point from its cut's Pc, and its area in the plane */
@@ -132,6 +145,30 @@ static inline int mk_cut_nbrs_(const int *T, int nt, int nv, int *nb)
 static inline int mk_cut_intcmp_(const void *a, const void *b) { const int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 static inline double mk_cut_dot_(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline double mk_cut_t_(double da, double db) { double t = da / (da - db); return t < 0.001 ? 0.001 : t > 0.999 ? 0.999 : t; }
+/* Cut a shared triangle the same way when it comes back in reverse winding or with different indices. */
+static inline int mk_cut_before_(const double *a, const double *b)
+{
+    for (int j = 0; j < 3; j++) if (a[j] != b[j]) return a[j] < b[j];
+    return 0;
+}
+static inline double mk_cut_edge_(const double *V, const double *d, int *x, int *y, int holes)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 2600 /* clip intersections to the legacy edge margin */
+    (void)holes;
+    return mk_cut_t_(d[*x], d[*y]);
+#else
+    if (!holes) return mk_cut_t_(d[*x], d[*y]);
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2601 /* interpolate in the incoming triangle's edge order */
+    if (0 && mk_cut_before_(V + 3 * (size_t)*y, V + 3 * (size_t)*x)) {
+#else
+    if (mk_cut_before_(V + 3 * (size_t)*y, V + 3 * (size_t)*x)) {
+#endif
+        const int old = *x; *x = *y; *y = old;
+    }
+    const double a = d[*x], b = d[*y], span = a - b;
+    return isfinite(span) ? a / span : (0.5 * a) / (0.5 * a - 0.5 * b);
+}
 static inline int mk_cut_root_(int *p, int a) { while (p[a] != a) a = p[a] = p[p[a]]; return a; }
 /* Keep the ordinary products; scale an extreme normal before taking its squared length. */
 static inline const double *mk_cut_scaled_normal_(const double *n, double scaled[3])
@@ -345,15 +382,15 @@ enum { MK_CUT_PER_ = 2 }; /* triangles a loop step adds: three for its one */
    round p, its farthest point from p. */
 typedef struct {
     int nl, cl, ntri, ctri;
-    int *off, *tri;
+    int *off, *tri, *owner;
     double (*pt)[2];
     double *area, *wind, *r;
     double u[3], w[3];
 } mk_cut_lps_;
-static inline void mk_cut_lps_free_(mk_cut_lps_ *L) { free(L->off), free(L->tri), free(L->pt), free(L->area), free(L->wind), free(L->r), memset(L, 0, sizeof *L); }
+static inline void mk_cut_lps_free_(mk_cut_lps_ *L) { free(L->off), free(L->tri), free(L->pt), free(L->area), free(L->wind), free(L->r), free(L->owner), memset(L, 0, sizeof *L); }
 /* every loop of the plane (p, n); d[nv] gets the vertices' distances to it; seen[nt] (zeroed once) and *stamp are the
    caller's scratch, kept between calls. 0, or -1 for no memory. */
-static inline int mk_cut_trace_(const double *V, int nv, const int *T, int nt, const int *nb, const double *p, const double *n, double snap, double *d, int *seen, int *stamp, mk_cut_lps_ *L)
+static inline int mk_cut_trace_(const double *V, int nv, const int *T, int nt, const int *nb, const double *p, const double *n, double snap, double *d, int *seen, int *stamp, mk_cut_lps_ *L, int holes)
 {
     mk_cut_lps_free_(L);
     (*stamp)++;
@@ -391,9 +428,12 @@ static inline int mk_cut_trace_(const double *V, int nv, const int *T, int nt, c
                 if ((d[x] > 0) != (d[y] > 0) && nb[3 * t + e] != from) { e_out = e; break; }
             }
             if (e_out < 0) { ok = 0; break; }
-            const int x = T[3 * t + e_out], y = T[3 * t + (e_out + 1) % 3];
-            const double tt = mk_cut_t_(d[x], d[y]);
-            const double q[3] = {V[3 * x] + tt * (V[3 * y] - V[3 * x]) - p[0], V[3 * x + 1] + tt * (V[3 * y + 1] - V[3 * x + 1]) - p[1], V[3 * x + 2] + tt * (V[3 * y + 2] - V[3 * x + 2]) - p[2]};
+            int x = T[3 * t + e_out], y = T[3 * t + (e_out + 1) % 3];
+            const double tt = mk_cut_edge_(V, d, &x, &y, holes);
+            const int sv = holes && d[x] == 0 ? x : holes && d[y] == 0 ? y : -1;
+            double q[3];
+            for (int j = 0; j < 3; j++)
+                q[j] = (sv >= 0 ? V[3 * sv + j] : V[3 * x + j] + tt * (V[3 * y + j] - V[3 * x + j])) - p[j];
             const double q2[2] = {mk_cut_dot_(q, L->u), mk_cut_dot_(q, L->w)};
             const double r = sqrt(q2[0] * q2[0] + q2[1] * q2[1]);
             if (r > rr) rr = r;
@@ -436,11 +476,124 @@ static inline int mk_cut_inpoly_(const mk_cut_lps_ *L, int l, const double *x)
         if ((bp[i][1] > x[1]) != (bp[j][1] > x[1]) && x[0] < (bp[j][0] - bp[i][0]) * (x[1] - bp[i][1]) / (bp[j][1] - bp[i][1]) + bp[i][0]) in = !in;
     return in;
 }
+/* Simple disjoint boundaries have a containment forest. The material between an even-depth
+   loop and its immediate children is one cap, irrespective of the order or winding of the loops. */
+typedef struct { const double *a, *b; double xmin, xmax; } mk_cut_segment_;
+static inline int mk_cut_xcmp_(const void *lhs, const void *rhs)
+{
+    const mk_cut_segment_ *a = lhs, *b = rhs;
+    return (a->xmin > b->xmin) - (a->xmin < b->xmin);
+}
+static inline int mk_cut_same2_(const double *a, const double *b) { return a[0] == b[0] && a[1] == b[1]; }
+static inline int mk_cut_between_(double a, double b, double x) { return (a <= x && x <= b) || (b <= x && x <= a); }
+/* 1 inside, 0 outside, -1 on the boundary. The horizontal ray counts its lower endpoint only. */
+static inline int mk_cut_contains_(const mk_cut_lps_ *L, int l, const double *p)
+{
+    int in = 0;
+    for (int i = L->off[l], j = L->off[l + 1] - 1; i < L->off[l + 1]; j = i++) {
+        const double *a = L->pt[j], *b = L->pt[i];
+        if (!mk_cut_between_(a[1], b[1], p[1])) continue;
+        const int turn = mk_orient2(a, b, p);
+        if (!turn && mk_cut_between_(a[0], b[0], p[0])) return -1;
+        if ((a[1] > p[1]) != (b[1] > p[1]) && (b[1] > a[1] ? turn > 0 : turn < 0)) in = !in;
+    }
+    return in;
+}
+static inline int mk_cut_section_(mk_cut_lps_ *L, int *pick)
+{
+    *pick = -1;
+    if (!L->nl) return MK_CUT_NOLOOP;
+    int rc = MK_CUT_CAP, ns = 0;
+    int *path = malloc((size_t)L->ntri * sizeof *path), *parent = malloc((size_t)L->nl * sizeof *parent);
+    mk_cut_segment_ *seg = malloc((size_t)L->ntri * sizeof *seg);
+    L->owner = malloc((size_t)L->nl * sizeof *L->owner);
+    if (!path || !parent || !seg || !L->owner) { rc = -1; goto done; }
+    double largest = 0;
+    for (int i = 0; i < L->ntri; i++) for (int j = 0; j < 2; j++) {
+        if (!isfinite(L->pt[i][j])) goto done;
+        largest = fmax(largest, fabs(L->pt[i][j]));
+    }
+    if (!largest) { rc = MK_CUT_NOLOOP; goto done; }
+    /* Power-of-two scaling keeps the orientation predicate in its exact exponent range. */
+    const int shift = 200 - ilogb(largest);
+    for (int i = 0; i < L->ntri; i++) for (int j = 0; j < 2; j++) if (L->pt[i][j] != 0) {
+        L->pt[i][j] = scalbn(L->pt[i][j], shift);
+        if (fabs(L->pt[i][j]) < 0x1p-480) goto done;
+    }
+    for (int l = 0; l < L->nl; l++) {
+        int m = 0;
+        for (int i = L->off[l]; i < L->off[l + 1]; i++)
+            if (!m || !mk_cut_same2_(L->pt[path[m-1]], L->pt[i])) path[m++] = i;
+        if (m > 1 && mk_cut_same2_(L->pt[path[0]], L->pt[path[m-1]])) m--;
+        if (m < 3) { rc = MK_CUT_NOLOOP; goto done; }
+        for (int i = 0; i < m; i++) {
+            const double *a = L->pt[path[i]], *b = L->pt[path[(i+1)%m]], *c = L->pt[path[(i+2)%m]];
+            if (!mk_orient2(a,b,c) && !(mk_cut_between_(a[0],c[0],b[0]) && mk_cut_between_(a[1],c[1],b[1]))) goto done;
+            seg[ns++] = (mk_cut_segment_){a,b,fmin(a[0],b[0]),fmax(a[0],b[0])};
+        }
+    }
+    qsort(seg, (size_t)ns, sizeof *seg, mk_cut_xcmp_);
+#if defined(MK_MUTATE) && MK_MUTATE == 2605 /* omit the contour intersection sweep */
+    for (int i = ns; i < ns; i++) for (int j = i+1; j < ns && seg[j].xmin <= seg[i].xmax; j++) {
+#else
+    for (int i = 0; i < ns; i++) for (int j = i+1; j < ns && seg[j].xmin <= seg[i].xmax; j++) {
+#endif
+        const double *a=seg[i].a, *b=seg[i].b, *c=seg[j].a, *d=seg[j].b;
+        if (a == d || b == c) continue;
+        if (fmax(a[1],b[1]) < fmin(c[1],d[1]) || fmax(c[1],d[1]) < fmin(a[1],b[1])) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 2604 /* treat contact without a proper crossing as clear */
+        if (mk_orient2(a,b,c)*mk_orient2(a,b,d) < 0 && mk_orient2(c,d,a)*mk_orient2(c,d,b) < 0) goto done;
+#else
+        if (mk_orient2(a,b,c)*mk_orient2(a,b,d) <= 0 && mk_orient2(c,d,a)*mk_orient2(c,d,b) <= 0) goto done;
+#endif
+    }
+    for (int l = 0; l < L->nl; l++) {
+        parent[l] = -1;
+        for (int j = 0; j < L->nl; j++)
+            if (j != l && mk_cut_contains_(L, j, L->pt[L->off[l]]) == 1 &&
+#if defined(MK_MUTATE) && MK_MUTATE == 2606 /* choose the outermost containing contour as parent */
+                (parent[l] < 0 || mk_cut_contains_(L, j, L->pt[L->off[parent[l]]]) == 1)) parent[l] = j;
+#else
+                (parent[l] < 0 || mk_cut_contains_(L, parent[l], L->pt[L->off[j]]) == 1)) parent[l] = j;
+#endif
+    }
+    const double origin[2] = {0,0};
+    int bestdepth = -1, boundary = 0;
+    for (int l = 0; l < L->nl; l++) {
+        int depth = 0;
+        for (int j = parent[l]; j >= 0; j = parent[j]) if (++depth >= L->nl) goto done;
+#if defined(MK_MUTATE) && MK_MUTATE == 2607 /* treat islands inside holes as holes too */
+        L->owner[l] = depth ? parent[l] : l;
+#else
+        L->owner[l] = depth % 2 ? parent[l] : l;
+#endif
+        const int inside = mk_cut_contains_(L, l, origin);
+        boundary |= inside < 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 2608 /* lose the surrounding material when the seed is in a bore */
+        if (inside == 1 && depth > bestdepth) bestdepth = depth, *pick = depth % 2 ? -1 : l;
+#else
+#if defined(MK_MUTATE) && MK_MUTATE == 2609 /* select the shallowest enclosing region */
+        if (inside == 1 && (bestdepth < 0 || depth < bestdepth)) bestdepth = depth, *pick = L->owner[l];
+#else
+        if (inside == 1 && depth > bestdepth) bestdepth = depth, *pick = L->owner[l];
+#endif
+#endif
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 2610 /* assign boundary seeds to their incident material */
+    if (boundary) for (int l = 0; l < L->nl; l++) if (mk_cut_contains_(L,l,origin) < 0) *pick = L->owner[l];
+#else
+    if (boundary) *pick = -1;
+#endif
+    rc = 0;
+done:
+    free(seg), free(parent), free(path);
+    return rc;
+}
 /* of L's loops, the one of least area that winds round p (-1: none), and how many others start inside it */
 static inline int mk_cut_pick_(const mk_cut_lps_ *L, int *nested)
 {
     int best = -1;
-    double best_area = INFINITY;
+    double best_area = (double)INFINITY;
     for (int l = 0; l < L->nl; l++) {
 #if !(defined(MK_MUTATE) && MK_MUTATE == 428)
         if (fabs(L->wind[l]) < 3.14159265358979323846) continue; /* p is not inside it (428: any loop) */
@@ -490,7 +643,7 @@ static inline int mk_cut_probe_loop(mk_cut_probe *pr, const double *p, const dou
 {
     *r = 0, *area = 0, *m = 0, *nested = 0, pr->pick = -1;
     memcpy(pr->p, p, sizeof pr->p);
-    if (mk_cut_trace_(pr->V, pr->nv, pr->T, pr->nt, pr->nb, p, n, pr->snap, pr->d, pr->seen, &pr->stamp, &pr->L)) return -1;
+    if (mk_cut_trace_(pr->V, pr->nv, pr->T, pr->nt, pr->nb, p, n, pr->snap, pr->d, pr->seen, &pr->stamp, &pr->L, 0)) return -1;
     const int b = mk_cut_pick_(&pr->L, nested);
     if (b < 0) return 1;
     pr->pick = b, *r = pr->L.r[b], *area = fabs(pr->L.area[b]), *m = pr->L.off[b + 1] - pr->L.off[b];
@@ -510,18 +663,170 @@ static inline double mk_cut_tvol_(const double *V, const int *t)
     const double *a = V + 3 * (size_t)t[0], *b = V + 3 * (size_t)t[1], *c = V + 3 * (size_t)t[2];
     return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
 }
-static inline int mk_cut_piece(const mk_cut_out *o, int g, int **Tg, int *ntg);
-static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int ncut, const double *P, const double *N, const double *rmax, const mk_cut_opts *opt, int every, mk_cut_out *o)
+/* The triangles of a polygon with h holes have n + 2h - 2 faces (Euler's formula).
+   Only existing split vertices enter the mesher. A common power of two makes both
+   binary64 coordinates exact integers without rounding or moving a boundary. */
+static inline int mk_cut_lowbit_(double x)
 {
+    int e;
+    uint64_t m = (uint64_t)ldexp(frexp(fabs(x), &e), 53);
+    e -= 53;
+    while (!(m & 1u)) { m >>= 1; e++; }
+    return e;
+}
+static inline mk_poly2_z mk_cut_integer_(double x, int e)
+{
+    mk_poly2_z z = {0};
+    double a = scalbn(fabs(x), -e);
+    while (a >= 1) {
+        const double high = floor(a * 0x1p-32);
+        z.d[z.n++] = (uint32_t)(a - high * 0x1p32);
+        a = high;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 2617 /* discard the sign of a lifted integer */
+    (void)x;
+#else
+    if (x < 0) z.n = -z.n;
+#endif
+    return z;
+}
+static inline int mk_cut_cap_holes_(mk_cut_out *o, int root, const int *owner, const int *base,
+                                   const int *lv, const double *N, int flip)
+{
+    const int k = o->loopk[root];
+    size_t total = 0, nr = 0, n = 0;
+    for (int l = 0; l < o->nloop; l++) if (owner[l] == root) total += (size_t)(base[l+1]-base[l]), nr++;
+    int *ids = malloc(total * sizeof *ids), *map = malloc(total * sizeof *map);
+    size_t *end = malloc(nr * sizeof *end);
+    double (*xy)[2] = malloc(total * sizeof *xy);
+    mk_poly2_q *q = malloc(total * sizeof *q);
+    mk_poly2_mesh m = {0};
+    int rc = -1;
+    if (!ids || !map || !end || !xy || !q) goto done;
+    double nz[3], u[3], w[3];
+    mk_cut_basis_(N + 3*k, nz, u, w);
+    int low = INT_MAX, high = INT_MIN;
+    size_t ring = 0;
+    rc = MK_CUT_CAP;
+    for (int l = 0; l < o->nloop; l++) if (owner[l] == root) {
+        const size_t start = n;
+        for (int i = base[l]; i < base[l+1]; i++) {
+            const int v = lv[i];
+#if defined(MK_MUTATE) && MK_MUTATE == 2624 /* retain repeated on-plane corners in a boundary */
+            ids[n++] = v;
+#else
+            if (n == start || ids[n-1] != v) ids[n++] = v;
+#endif
+        }
+        if (n > start+1 && ids[n-1] == ids[start]) n--;
+        if (n-start < 3) goto done;
+#if defined(MK_MUTATE) && MK_MUTATE == 2619 /* pass ring lengths as cumulative ends */
+        end[ring++] = n-start;
+#else
+        end[ring++] = n;
+#endif
+    }
+    for (size_t i = 0; i < n; i++) {
+        double r[3];
+        for (int j = 0; j < 3; j++) r[j] = o->V[3 * (size_t)ids[i] + j] - o->Pc[3*k+j];
+#if defined(MK_MUTATE) && MK_MUTATE == 2616 /* reflect only the triangulation's second coordinate */
+        xy[i][0] = mk_cut_dot_(r,u), xy[i][1] = -mk_cut_dot_(r,w);
+#else
+        xy[i][0] = mk_cut_dot_(r,u), xy[i][1] = mk_cut_dot_(r,w);
+#endif
+        for (int j = 0; j < 2; j++) {
+            const double x = xy[i][j];
+            if (!isfinite(x)) goto done;
+            if (x != 0) {
+                const int e = mk_cut_lowbit_(x), top = ilogb(fabs(x));
+                if (e < low) low = e;
+                if (top > high) high = top;
+            }
+        }
+    }
+    if (low == INT_MAX || high - low >= 500) goto done;
+    for (size_t i = 0; i < n; i++)
+#if defined(MK_MUTATE) && MK_MUTATE == 2618 /* round projected coordinates before the exact lift */
+        q[i] = (mk_poly2_q){mk_cut_integer_(trunc(xy[i][0]),low), mk_cut_integer_(trunc(xy[i][1]),low), mk_p2_i(1)};
+#else
+        q[i] = (mk_poly2_q){mk_cut_integer_(xy[i][0],low), mk_cut_integer_(xy[i][1],low), mk_p2_i(1)};
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2615 /* pass a single ring to the constrained mesher */
+    const mk_poly2_result rings = {q,end[0],end,1};
+#else
+    const mk_poly2_result rings = {q,n,end,nr};
+#endif
+    if (mk_poly2_triangulate_q(&rings, 0, &m) || m.n != n || m.nt != n+2*(nr-1)-2) goto done;
+    for (size_t i = 0; i < n; i++) {
+        size_t j = i;
+        if (!mk_p2_msame_(q[j], m.p[i])) {
+            for (j = 0; j < n && !mk_p2_msame_(q[j], m.p[i]); j++) {}
+            if (j == n) goto done;
+        }
+#if defined(MK_MUTATE) && MK_MUTATE == 2620 /* use a mesh-local index as a surface vertex index */
+        map[i] = (int)j;
+#else
+        map[i] = ids[j];
+#endif
+    }
+    for (size_t t = 0; t < m.nt; t++) {
+        const size_t *tri = m.tri[t];
+        int *face = o->capT + 3*(size_t)o->ncapt;
+        face[0] = map[tri[0]], face[1] = map[tri[flip ? 2 : 1]], face[2] = map[tri[flip ? 1 : 2]];
+        o->capk[o->ncapt++] = root;
+    }
+    rc = 0;
+done:
+    mk_poly2_mesh_free(&m);
+    free(q), free(xy), free(end), free(map), free(ids);
+    return rc;
+}
+/* Before capping, the split surface of a sealed hollow shell has four components.
+   Each face of the annular cap connects the outer wall to the cavity wall on that side. */
+static inline int mk_cut_join_(mk_cut_out *o, const int *owner)
+{
+    int *parent = malloc((size_t)o->nreg * sizeof *parent), *id = malloc((size_t)o->nreg * sizeof *id);
+    if (!parent || !id) { free(parent), free(id); return -1; }
+    for (int g = 0; g < o->nreg; g++) parent[g] = g, id[g] = -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 2622 /* connect the cavity wall on only one side */
+    for (int l = 0; l < o->nloop; l++) for (int side = 0; side < 1; side++) {
+#else
+    for (int l = 0; l < o->nloop; l++) for (int side = 0; side < 2; side++) {
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2623 /* join a cavity wall to the opposite side of its cap */
+        const int a = mk_cut_root_(parent, o->side[2*l+side]), b = mk_cut_root_(parent, o->side[2*owner[l]+(owner[l]==l ? side : 1-side)]);
+#else
+        const int a = mk_cut_root_(parent, o->side[2*l+side]), b = mk_cut_root_(parent, o->side[2*owner[l]+side]);
+#endif
+        parent[a] = b;
+    }
+    int count = 0;
+    for (int t = 0; t < o->nt; t++) {
+        const int a = mk_cut_root_(parent, o->reg[t]);
+        if (id[a] < 0) id[a] = count++;
+        o->reg[t] = id[a];
+    }
+    for (int i = 0; i < 2*o->nloop; i++) o->side[i] = id[mk_cut_root_(parent,o->side[i])];
+    free(parent), free(id);
+    o->nreg = count;
+    return 0;
+}
+static inline int mk_cut_piece(const mk_cut_out *o, int g, int **Tg, int *ntg);
+static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int ncut, const double *P, const double *N, const double *rmax, const mk_cut_opts *opt, int every, int holes, mk_cut_out *o)
+{
+    if (!o) return -1;
     memset(o, 0, sizeof *o);
     o->bad = -1;
     int rc = -1, nloop = 0, cloop = 0, nb_blk = 0, nloopv = 0;
     int *nb = NULL, *claim = NULL, *seen = NULL, *lv = NULL, *blkt = NULL, *loopbase = NULL, *nlt = NULL, *mark = NULL, **lt = NULL, stamp = 0;
     double *d = NULL, **dk = NULL;
+    int *owner = NULL, *selection = NULL, *flat = NULL;
     mk_cut_he_ *blk = NULL;
     mk_cut_lps_ L = {0};
 #define MK_CUT_FAIL_(code, cut, ...) do { rc = (code), o->bad = (cut); snprintf(o->reason, sizeof o->reason, __VA_ARGS__); goto out; } while (0)
-    if (!V || !T || !P || !N || !opt || (!every && !rmax) || ncut < 1 || nv < 3 || nt < 4 || nt > INT_MAX / 3 || !(opt->snap >= 0) || !(opt->shift >= 0) || !(opt->step >= 0))
+    if (!V || !T || !P || !N || !opt || (!every && !rmax) || ncut < 1 || ncut > INT_MAX / 3 || nv < 3 || nv > INT_MAX / 3 ||
+        nt < 4 || nt > INT_MAX / 3 || !(opt->snap >= 0) || !(opt->shift >= 0) || !(opt->step >= 0) ||
+        (holes && (!isfinite(opt->shift) || !isfinite(opt->step))))
         MK_CUT_FAIL_(-1, -1, "a bad argument");
     for (size_t i = 0; i < 3 * (size_t)nt; i++)
         if (T[i] < 0 || T[i] >= nv) MK_CUT_FAIL_(-1, -1, "a bad argument: triangle %zu names vertex %d of %d", i / 3, T[i], nv);
@@ -552,11 +857,20 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
         mk_cut_basis_(N + 3 * k, nz0, u0, w0);
         /* the loops this cut takes, as indices into L, and L's plane point */
         int pick[1] = {-1}, *take = pick, ntake = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 2603 /* classify near-plane vertices as on the plane */
+        const double snap = opt->snap;
+#else
+        const double snap = holes ? 0 : opt->snap;
+#endif
+        const int first = nloop;
         if (every) {
             memcpy(o->Pc + 3 * k, P + 3 * k, 3 * sizeof *P);
-            if (mk_cut_trace_(V, nv, T, nt, nb, P + 3 * k, N + 3 * k, opt->snap, d, seen, &stamp, &L)) MK_CUT_FAIL_(-1, -1, "out of memory");
+            if (mk_cut_trace_(V, nv, T, nt, nb, P + 3 * k, N + 3 * k, snap, d, seen, &stamp, &L, holes)) MK_CUT_FAIL_(-1, -1, "out of memory");
             if (!L.nl) MK_CUT_FAIL_(MK_CUT_NOLOOP, k, "cut %d: its plane meets the mesh in no loop", k);
-            for (int l = 0; l < L.nl; l++) {
+            if (holes) {
+                int seed, ec = mk_cut_section_(&L, &seed);
+                if (ec) MK_CUT_FAIL_(ec, k, "cut %d: %s", k, ec < 0 ? "out of memory" : ec == MK_CUT_NOLOOP ? "a tangent section" : "section contours touch, cross or exceed the coordinate range");
+            } else for (int l = 0; l < L.nl; l++) {
                 int nest = 0;
                 for (int j = 0; j < L.nl; j++)
                     if (j != l) nest += mk_cut_inpoly_(&L, l, L.pt[L.off[j]]);
@@ -585,14 +899,21 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             for (int j = 0; j <= jlim && pick[0] < 0; j++) {
                 const double del = (j & 1 ? 1 : -1) * ((j + 1) / 2) * opt->step;
                 const double pq[3] = {P[3 * k] + del * nz0[0], P[3 * k + 1] + del * nz0[1], P[3 * k + 2] + del * nz0[2]};
-                if (mk_cut_trace_(V, nv, T, nt, nb, pq, N + 3 * k, opt->snap, d, seen, &stamp, &L)) MK_CUT_FAIL_(-1, -1, "out of memory");
-                int nst = 0;
-                const int b = mk_cut_pick_(&L, &nst);
+                if (mk_cut_trace_(V, nv, T, nt, nb, pq, N + 3 * k, snap, d, seen, &stamp, &L, holes)) MK_CUT_FAIL_(-1, -1, "out of memory");
+                int nst = 0, b = -1;
+                if (holes) {
+                    const int ec = mk_cut_section_(&L, &b);
+                    if (ec != 0 && ec != MK_CUT_NOLOOP) MK_CUT_FAIL_(ec, k, "cut %d: %s", k, ec < 0 ? "out of memory" : "section contours touch, cross or exceed the coordinate range");
+                } else b = mk_cut_pick_(&L, &nst);
                 if (j == 0) f_found = b >= 0, f_nested = nst, f_r = b >= 0 ? L.r[b] : 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 433
                 if (b < 0 || nst) continue; /* 433: rmax not enforced */
 #else
+#if defined(MK_MUTATE) && MK_MUTATE == 2611 /* ignore the containing contour's radius in the holed call */
+                if (b < 0 || nst || (!holes && L.r[b] > rmax[k])) continue;
+#else
                 if (b < 0 || nst || L.r[b] > rmax[k]) continue;
+#endif
 #endif
                 pick[0] = b, ntake = 1;
                 memcpy(o->Pc + 3 * k, pq, sizeof pq);
@@ -602,10 +923,25 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
                 if (f_nested) MK_CUT_FAIL_(MK_CUT_NESTED, k, "cut %d: %d other loop(s) of its plane lie inside its loop: its cap would run through another tube", k, f_nested);
                 MK_CUT_FAIL_(MK_CUT_FAR, k, "cut %d: its loop reaches %.6g from its point, over its rmax %.6g", k, f_r, rmax[k]);
             }
+            if (holes) {
+                selection = malloc(sizeof *selection * (size_t)L.nl);
+                if (!selection) MK_CUT_FAIL_(-1, -1, "out of memory");
+                selection[0] = pick[0];
+#if defined(MK_MUTATE) && MK_MUTATE == 2612 /* take only the first sibling hole */
+                for (int l = 0; l < L.nl; l++) if (l != pick[0] && L.owner[l] == pick[0]) { selection[ntake++] = l; break; }
+#else
+#if defined(MK_MUTATE) && MK_MUTATE == 2613 /* apply a selected cut to unrelated contours */
+                for (int l = 0; l < L.nl; l++) if (l != pick[0]) selection[ntake++] = l;
+#else
+                for (int l = 0; l < L.nl; l++) if (l != pick[0] && L.owner[l] == pick[0]) selection[ntake++] = l;
+#endif
+#endif
+                take = selection;
+            }
         }
         dk[k] = malloc(sizeof *dk[k] * (size_t)nv);
         if (!dk[k]) MK_CUT_FAIL_(-1, -1, "out of memory");
-        if (mk_cut_dist_(V, nv, T, nt, o->Pc + 3 * k, nz0, opt->snap, dk[k])) MK_CUT_FAIL_(-1, -1, "out of memory"); /* the chosen plane's distances, for the split */
+        if (mk_cut_dist_(V, nv, T, nt, o->Pc + 3 * k, nz0, snap, dk[k])) MK_CUT_FAIL_(-1, -1, "out of memory"); /* the chosen plane's distances, for the split */
         for (int i = 0; i < ntake; i++) {
             const int l = take ? take[i] : i, m = L.off[l + 1] - L.off[l];
             if (nloop == cloop) {
@@ -623,7 +959,17 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
                 double *g2 = realloc(o->margin, sizeof *g2 * (size_t)cloop);
                 if (g2) o->margin = g2;
                 if (!lt2 || !n2 || !k2 || !r2 || !a2 || !g2) MK_CUT_FAIL_(-1, -1, "out of memory");
+                if (holes) {
+                    int *v = realloc(owner, sizeof *owner * (size_t)cloop);
+                    if (!v) MK_CUT_FAIL_(-1, -1, "out of memory");
+                    owner = v;
+                }
             }
+#if defined(MK_MUTATE) && MK_MUTATE == 2614 /* use plane-local loop indices for later caps */
+            if (holes) owner[nloop] = every ? L.owner[l] : first;
+#else
+            if (holes) owner[nloop] = every ? first + L.owner[l] : first;
+#endif
             lt[nloop] = malloc(sizeof **lt * (size_t)m);
             if (!lt[nloop]) MK_CUT_FAIL_(-1, -1, "out of memory");
             memcpy(lt[nloop], L.tri + L.off[l], sizeof **lt * (size_t)m);
@@ -644,11 +990,16 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             for (int s = 0; s < m; s++) {
                 const int t = lt[nloop - 1][s];
 #if !(defined(MK_MUTATE) && MK_MUTATE == 434)
+#if defined(MK_MUTATE) && MK_MUTATE == 2626 /* report the first plane when the later cut crosses it */
+                if (claim[t] >= 0 && o->loopk[claim[t]] != k) MK_CUT_FAIL_(MK_CUT_CROSS, o->loopk[claim[t]], "cut %d: its loop crosses cut %d's (a triangle on both)", k, o->loopk[claim[t]]);
+#else
                 if (claim[t] >= 0 && o->loopk[claim[t]] != k) MK_CUT_FAIL_(MK_CUT_CROSS, k, "cut %d: its loop crosses cut %d's (a triangle on both)", k, o->loopk[claim[t]]);
+#endif
 #endif
                 claim[t] = nloop - 1;
             }
         }
+        free(selection), selection = NULL;
     }
     o->nloop = nloop;
     mk_cut_lps_free_(&L);
@@ -683,13 +1034,17 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             int e = 0;
             while (e < 3 && nb[3 * t + e] != tn) e++;
             if (e == 3) MK_CUT_FAIL_(MK_CUT_SPLIT, k, "cut %d: loop step %d is not joined to the next", k, i);
-            const int x = T[3 * t + e], y = T[3 * t + (e + 1) % 3];
+            int x = T[3 * t + e], y = T[3 * t + (e + 1) % 3];
+#if defined(MK_MUTATE) && MK_MUTATE == 2629 /* create separate indices for intersections already at a vertex */
+            const int sv = holes ? -1 : mk_cut_on_(dd[x]) ? x : mk_cut_on_(dd[y]) ? y : -1;
+#else
             const int sv = mk_cut_on_(dd[x]) ? x : mk_cut_on_(dd[y]) ? y : -1;
+#endif
             if (sv >= 0) {
                 const double nn = sqrt(mk_cut_dot_(n, n));
                 const double r[3] = {V[3 * sv] - o->Pc[3 * k], V[3 * sv + 1] - o->Pc[3 * k + 1], V[3 * sv + 2] - o->Pc[3 * k + 2]}, h = mk_cut_dot_(r, n) / nn;
 #if !(defined(MK_MUTATE) && MK_MUTATE == 430)
-                for (int j = 0; j < 3; j++) o->V[3 * sv + j] = V[3 * sv + j] - h * n[j] / nn; /* (430: left where it is) */
+                if (!holes) for (int j = 0; j < 3; j++) o->V[3 * sv + j] = V[3 * sv + j] - h * n[j] / nn; /* (430: left where it is) */
 #else
                 (void)h;
 #endif
@@ -699,7 +1054,7 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
                 lv[loopbase[l] + i] = sv;
                 continue;
             }
-            const double tt = mk_cut_t_(dd[x], dd[y]);
+            const double tt = mk_cut_edge_(V, dd, &x, &y, holes);
             for (int j = 0; j < 3; j++) o->V[3 * o->nv + j] = V[3 * x + j] + tt * (V[3 * y + j] - V[3 * x + j]);
             const int q = o->nv - nv;
             o->src[2 * q] = x, o->src[2 * q + 1] = y;
@@ -732,7 +1087,14 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             if (a < 0 || ein == eout) MK_CUT_FAIL_(MK_CUT_SPLIT, k, "cut %d: a loop triangle with one crossed edge", k);
             const int A = T[3 * t + a], B = T[3 * t + (a + 1) % 3], C = T[3 * t + (a + 2) % 3];
             const int pab = eout == a ? vout : vin, pca = eout == a ? vin : vout; /* the cut points on edges (A, B) and (C, A) */
-            const int tri[3][3] = {{A, pab, pca}, {pab, B, C}, {pab, C, pca}};
+            int tri[3][3] = {{A, pab, pca}, {pab, B, C}, {pab, C, pca}};
+#if defined(MK_MUTATE) && MK_MUTATE == 2602 /* choose a split diagonal by winding */
+            if (0 && holes && mk_cut_before_(V+3*(size_t)B, V+3*(size_t)C)) {
+#else
+            if (holes && mk_cut_before_(V+3*(size_t)B, V+3*(size_t)C)) {
+#endif
+                tri[1][2] = pca, tri[2][0] = B;
+            }
             for (int j = 0; j < 3; j++) {
                 if (tri[j][0] == tri[j][1] || tri[j][1] == tri[j][2] || tri[j][2] == tri[j][0]) continue; /* (a snapped corner) */
                 memcpy(o->T + 3 * ot, tri[j], sizeof tri[j]), ot++;
@@ -782,6 +1144,11 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
         /* each loop's two sides from the triangles on its edges: a triangle's third corner off the plane tells its side (the
            split's own pieces can all be gone where the loop runs through snapped vertices) */
         for (int s = 0; s < 2 * nloop; s++) o->side[s] = -1;
+        if (holes) {
+            flat = malloc(sizeof *flat * (size_t)nloop);
+            if (!flat) MK_CUT_FAIL_(-1, -1, "out of memory");
+            for (int l = 0; l < nloop; l++) flat[l] = -1;
+        }
         int clash = 0;
         for (int m2 = 0; m2 < nb_blk; m2++) {
             const int l = blk[m2].t, k = o->loopk[l];
@@ -791,21 +1158,58 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
                 if (t < 0) continue;
                 int x = -1;
                 for (int j = 0; j < 3; j++) if (o->T[3 * t + j] != ea && o->T[3 * t + j] != eb) x = o->T[3 * t + j];
-                if (x < 0 || x >= nv || mk_cut_on_(dk[k][x])) continue;
+                if (x < 0 || x >= nv) continue;
+                if (mk_cut_on_(dk[k][x])) {
+                    /* d == 0 belongs to the nonpositive half. On a shoulder the immediate
+                       neighbour can be a coplanar face, with material farther along its wall. */
+                    if (holes) {
+                        if (flat[l] >= 0 && flat[l] != o->reg[t]) clash = 1;
+#if defined(MK_MUTATE) && MK_MUTATE == 2625 /* assign coplanar shoulder triangles to the positive side */
+                        o->side[2*l+1] = o->reg[t];
+#else
+                        flat[l] = o->reg[t];
+#endif
+                    }
+                    continue;
+                }
                 const int sd = 2 * l + (dk[k][x] > 0);
                 if (o->side[sd] < 0) o->side[sd] = o->reg[t]; else if (o->side[sd] != o->reg[t]) clash = 1;
+            }
+        }
+        for (int l = 0; holes && l < nloop; l++) if (flat[l] >= 0) {
+            if (o->side[2*l] >= 0) { if (o->side[2*l] != flat[l]) clash = 1; continue; }
+            for (int t = 0; t < ot && o->side[2*l] < 0; t++) if (o->reg[t] == flat[l]) {
+                for (int j = 0; j < 3; j++) {
+                    const int v = o->T[3*t+j];
+                    if (v < nv && dk[o->loopk[l]][v] < 0) o->side[2*l] = flat[l];
+                }
             }
         }
         for (int s = 0; s < 2 * nloop; s++)
             if (o->side[s] < 0) MK_CUT_FAIL_(MK_CUT_NOLOOP, o->loopk[s / 2], "cut %d: its plane only touches the mesh (a face in the plane on its %s side)", o->loopk[s / 2], s % 2 ? "+" : "-");
         if (clash) MK_CUT_FAIL_(MK_CUT_SPLIT, -1, "a loop's side holds two regions");
     }
+    if (holes && mk_cut_join_(o,owner)) MK_CUT_FAIL_(-1, -1, "out of memory");
     /* the caps: each loop's vertices, ear clipped in its plane, wound so the - side's region takes it as it is (+N for an
        outward input): its first edge runs the other way in that region's triangle on it */
-    o->capT = malloc(sizeof *o->capT * 3 * (size_t)(nloopv ? nloopv : 1)), o->capk = malloc(sizeof *o->capk * (size_t)(nloopv ? nloopv : 1));
+    const size_t ncap = (size_t)nloopv + (holes ? 2 * (size_t)nloop : 0);
+    if (ncap > INT_MAX / 3) MK_CUT_FAIL_(-1, -1, "a bad argument: the cap too large");
+    o->capT = malloc(sizeof *o->capT * 3 * (ncap ? ncap : 1)), o->capk = malloc(sizeof *o->capk * (ncap ? ncap : 1));
     if (!o->capT || !o->capk) MK_CUT_FAIL_(-1, -1, "out of memory");
+    double whole = 0;
+    for (int t = 0; t < nt; t++) whole += mk_cut_tvol_(V, T + 3 * (size_t)t);
     for (int l = 0; l < nloop; l++) {
         const int k = o->loopk[l];
+        if (holes) {
+            if (owner[l] != l) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 2621 /* wind inward inputs as if they were outward */
+            const int ec = mk_cut_cap_holes_(o, l, owner, loopbase, lv, N, 0);
+#else
+            const int ec = mk_cut_cap_holes_(o, l, owner, loopbase, lv, N, whole < 0);
+#endif
+            if (ec) MK_CUT_FAIL_(ec, k, "cut %d: %s", k, ec < 0 ? "out of memory" : "the constrained cap could not preserve every contour edge");
+            continue;
+        }
         int m = nlt[l];
         double nz[3], u[3], w[3];
         mk_cut_basis_(N + 3 * k, nz, u, w);
@@ -869,13 +1273,15 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
         free(q), free(tri), free(ids);
     }
 #if !(defined(MK_MUTATE) && MK_MUTATE == 435)
+#if defined(MK_MUTATE) && MK_MUTATE == 2628 /* accept a selected section that does not separate the solid */
+    if (!holes && !every && o->nreg != ncut + 1) MK_CUT_FAIL_(MK_CUT_REGIONS, -1, "%d regions for %d cuts (a loop does not separate, or the mesh is not one piece)", o->nreg, ncut);
+#else
     if (!every && o->nreg != ncut + 1) MK_CUT_FAIL_(MK_CUT_REGIONS, -1, "%d regions for %d cuts (a loop does not separate, or the mesh is not one piece)", o->nreg, ncut);
+#endif
 #endif
 #if !(defined(MK_MUTATE) && MK_MUTATE == 445)
     { /* each piece closed, consistently wound and wound as the input (positive volume for an outward input): a snap large
          against the edges near a cut can leave a piece open, and a point within shift of the surface a piece inside out */
-        double whole = 0;
-        for (int t = 0; t < nt; t++) whole += mk_cut_tvol_(V, T + 3 * (size_t)t);
         for (int g = 0; g < o->nreg; g++) {
             int *Tg = NULL, ntg = 0;
             if (mk_cut_piece(o, g, &Tg, &ntg)) MK_CUT_FAIL_(-1, -1, "no memory");
@@ -883,7 +1289,19 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             const int pc = pnb ? mk_cut_nbrs_(Tg, ntg, o->nv, pnb) : 1;
             double vg = 0;
             for (int t = 0; t < ntg; t++) vg += mk_cut_tvol_(o->V, Tg + 3 * (size_t)t);
+            long crossings = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 2627 /* omit the crossing check on assembled pieces */
+            if (0 && holes && !pc) {
+#else
+            if (holes && !pc) {
+#endif
+                mk_bvh tree = {0};
+                crossings = mk_bvh_build(&tree, o->V, Tg, ntg) ? -1 : mk_bvh_crossings(&tree, NULL);
+                mk_bvh_free(&tree);
+            }
             free(pnb), free(Tg);
+            if (crossings < 0) MK_CUT_FAIL_(-1, -1, "no memory");
+            if (crossings) MK_CUT_FAIL_(MK_CUT_SPLIT, -1, "piece %d has %ld crossing face pairs", g, crossings);
             if (pc == 1) MK_CUT_FAIL_(-1, -1, "no memory");
             if (pc) MK_CUT_FAIL_(MK_CUT_SPLIT, -1, "piece %d is not closed (a snap of %g against short edges near a cut: lower it)", g, opt->snap);
             if (vg * whole <= 0) MK_CUT_FAIL_(MK_CUT_SPLIT, -1, "piece %d is inside out (volume %g against the whole's %g: a cut's point at the surface)", g, vg, whole);
@@ -896,6 +1314,7 @@ out:
     for (int l = 0; lt && l < nloop; l++) free(lt[l]);
     for (int k = 0; dk && k < ncut; k++) free(dk[k]);
     free(lt), free(nlt), free(dk), free(nb), free(claim), free(seen), free(d), free(lv), free(blk), free(blkt), free(loopbase), free(mark);
+    free(owner), free(selection), free(flat);
     mk_cut_lps_free_(&L);
     o->code = rc;
     if (rc) {
@@ -911,12 +1330,22 @@ out:
    mk_cut_defaults). Returns 0 with out filled (free it with mk_cut_free), or a refusal or -1 (the top comment). */
 static inline int mk_cut_loops(const double *V, int nv, const int *T, int nt, int ncut, const double *P, const double *N, const double *rmax, const mk_cut_opts *o, mk_cut_out *out)
 {
-    return mk_cut_run_(V, nv, T, nt, ncut, P, N, rmax, o, 0, out);
+    return mk_cut_run_(V, nv, T, nt, ncut, P, N, rmax, o, 0, 0, out);
 }
 /* mk_cut_clip: every loop of each of the nplane planes (P[3 k], N[3 k]); out->nloop loops, out->loopk[l] each one's plane. */
 static inline int mk_cut_clip(const double *V, int nv, const int *T, int nt, int nplane, const double *P, const double *N, const mk_cut_opts *o, mk_cut_out *out)
 {
-    return mk_cut_run_(V, nv, T, nt, nplane, P, N, NULL, o, 1, out);
+    return mk_cut_run_(V, nv, T, nt, nplane, P, N, NULL, o, 1, 0, out);
+}
+/* Cut every filled section, including its holes and enclosed islands. */
+static inline int mk_cut_clip_holes(const double *V, int nv, const int *T, int nt, int nplane, const double *P, const double *N, const mk_cut_opts *o, mk_cut_out *out)
+{
+    return mk_cut_run_(V, nv, T, nt, nplane, P, N, NULL, o, 1, 1, out);
+}
+/* Cut the innermost filled section enclosing each P, together with its immediate holes. */
+static inline int mk_cut_loops_holes(const double *V, int nv, const int *T, int nt, int ncut, const double *P, const double *N, const double *rmax, const mk_cut_opts *o, mk_cut_out *out)
+{
+    return mk_cut_run_(V, nv, T, nt, ncut, P, N, rmax, o, 0, 1, out);
 }
 /* Region g as a closed mesh: its triangles of out->T in their order, then its caps (on a loop's - side as they are, on its
    + side reversed), indices into out->V. *Tg is malloc'd (free it), *ntg its triangles. 0, or -1 (g out of range, no
