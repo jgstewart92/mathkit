@@ -133,11 +133,12 @@ static double entry(const mk_csr *A, int i, int j)
         if (A->col[e] == j) return A->val[e];
     return 0;
 }
+/* at most 200 iterations (the rows below need 128 at most; a broken cycle stops there) */
 static int cgamg(const mk_csr *A, mk_amg *G, const double *b, double *x, int *it)
 {
     double rr;
     memset(x, 0, sizeof(double) * A->n);
-    return mk_cg_pc(A, b, x, mk_amg_pc, G, 1e-10, 500, it, &rr);
+    return mk_cg_pc(A, b, x, mk_amg_pc, G, 1e-10, 200, it, &rr);
 }
 
 #include <float.h>
@@ -528,14 +529,15 @@ int main(void)
         o.theta = 0.1;
         const int a = mk_amg_build(&Ga, &A, NULL, 0, NULL, 1, NULL, &o), s = mk_amg_build(&Gs, &A, &S, 0, NULL, 1, NULL, &o);
         CHECK(!a && !s && 2 * Gs.L[0].nc > 3 * Ga.L[0].nc, "strength from S (strong along y) in A's place: %d coarse unknowns, %d from A", Gs.L[0].nc, Ga.L[0].nc);
-        mk_amg_free(&Ga), mk_amg_free(&Gs), mk_csr_free(&S);
-        /* a level of at most `coarse` unknowns: one level, its factor exact */
+        mk_amg_free(&Ga), mk_amg_free(&Gs), mk_csr_free(&S), mk_csr_free(&A);
+        /* a level of at most `coarse` unknowns (more than the default's): one level, its factor exact */
+        grid2(&A, 40, 1, 1, 0);
         o = mk_amg_defaults(), o.coarse = 5000;
         double *bb = malloc(sizeof(double) * A.n), *xx = malloc(sizeof(double) * A.n);
         for (int i = 0; i < A.n; i++) bb[i] = 1;
         int it = -1;
         const int one = !mk_amg_build(&Ga, &A, NULL, 0, NULL, 1, NULL, &o) && Ga.nl == 1 && Ga.ch && !cgamg(&A, &Ga, bb, xx, &it);
-        CHECK(one && it <= 3, "4096 unknowns with coarse 5000: one level, factored; CG %d iterations", it);
+        CHECK(one && it <= 3, "1600 unknowns with coarse 5000: one level, factored; CG %d iterations", it);
         mk_amg_free(&Ga), free(bb), free(xx), mk_csr_free(&A);
     }
     {

@@ -313,7 +313,7 @@ static inline double mk_vfit_threshold_(int ports,double level)
 static inline int mk_vfit_lossless_(const mk_vfit_model *m,double level,mk_vfit_pw_ *w)
 {
     int u=m->nin,r=m->nout;
-    double bound=0;
+    double bound=0, scale=1;
     for (int i=0;i<u;++i) for (int j=0;j<u;++j) {
         double val=-(i==j);
         for (int h=0;h<r;++h) val+=(w->d[h*u+i]/level)*(w->d[h*u+j]/level);
@@ -321,6 +321,14 @@ static inline int mk_vfit_lossless_(const mk_vfit_model *m,double level,mk_vfit_
     }
     for (int k=0;k<m->order;++k) {
         for (int i=0;i<u*r;++i) w->response[i]=mk_vfit_entry_(m,i,-m->pole[k])/level;
+        /* S(-p) is a cancellation of terms of this size; its rounding, not zero, is what a lossless model leaves */
+        double size=0, rnorm=0;
+        for (int i=0;i<u*r;++i) {
+            double t=fabs(w->d[i])/level;
+            for (int q=0;q<m->order;++q) t+=cabs(m->residue[i*m->order+q])/level/cabs(-m->pole[k]-m->pole[q]);
+            size=fmax(size,t);
+            rnorm=hypot(rnorm,cabs(m->residue[i*m->order+k])/level);
+        }
         double norm=0;
         for (int i=0;i<u;++i) for (int j=0;j<u;++j) {
             double complex val=0;
@@ -329,8 +337,12 @@ static inline int mk_vfit_lossless_(const mk_vfit_model *m,double level,mk_vfit_
             norm=hypot(norm,cabs(val));
         }
         bound+=2.0*(norm/(-creal(m->pole[k])));
+        scale+=2.0*(size*rnorm/(-creal(m->pole[k])));
     }
-    return isfinite(bound) && bound<=32*DBL_EPSILON*(r>u?r:u);
+#if defined(MK_MUTATE) && MK_MUTATE == 2661
+    scale=1; /* planted fault: compare the residual on a fixed scale */
+#endif
+    return isfinite(bound) && isfinite(scale) && bound<=32*DBL_EPSILON*(r>u?r:u)*scale;
 }
 
 /* Bracket a change of the top singular value. Positive geometric bisection

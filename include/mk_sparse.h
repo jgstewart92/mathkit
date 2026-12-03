@@ -392,7 +392,7 @@ static inline int mk_cg_run_(const mk_csr *A, const double *b, double *x, int pr
 {
     int n = A->n, meanfree = precond & MK_PC_MEANFREE, kind = precond & 15, it = 0, ret = 1, last = 0;
     if (iters) *iters = 0;
-    if (relres) *relres = NAN;
+    if (relres) *relres = (double)NAN;
     if (n == 0 && !(precond & ~31) && kind <= MK_PC_IC0) {
         if (relres) *relres = 0;
         return 0;
@@ -494,7 +494,7 @@ static inline int mk_cg_pc(const mk_csr *A, const double *b, double *x, mk_op_fn
 {
     if (!M) {
         if (iters) *iters = 0;
-        if (relres) *relres = NAN;
+        if (relres) *relres = (double)NAN;
         return -1;
     }
 #if defined(MK_MUTATE) && MK_MUTATE == 518
@@ -531,7 +531,7 @@ static inline int mk_bicgstab_run_(const mk_csr *A, const double *b, double *x, 
 {
     int n = A->n, it = 0, ret = 1, last = 0, pcf = 0;
     if (iters) *iters = 0;
-    if (relres) *relres = NAN;
+    if (relres) *relres = (double)NAN;
     mk_pc_ P = {0};
     if ((precond & 15) == MK_PC_IC0 || (precond & ~15)) return -1; /* IC(0), MK_PC_MEANFREE and any higher bit */
     if (n == 0 && (precond & 15) <= MK_PC_BJACOBI3) {
@@ -616,7 +616,7 @@ static inline int mk_bicgstab_pc(const mk_csr *A, const double *b, double *x, mk
 {
     if (!M) {
         if (iters) *iters = 0;
-        if (relres) *relres = NAN;
+        if (relres) *relres = (double)NAN;
         return -1;
     }
 #if defined(MK_MUTATE) && MK_MUTATE == 519

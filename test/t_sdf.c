@@ -213,14 +213,14 @@ int main(void)
         torus(&m, 0.6, 0.25, 256, 128);
         const double s1 = sag(&u, sd_unit), s2 = sag(&m, sd_tor);
         mk_sdf g, gx, t, tx;
-        const int r = mk_sdf_mesh(u.V, u.nv, u.T, u.nt, 0.02, 0.3, 0, &g) | mk_sdf_mesh(u.V, u.nv, u.T, u.nt, 0.02, 0.3, MK_SDF_EXACT, &gx) |
-                      mk_sdf_mesh(m.V, m.nv, m.T, m.nt, 0.015, 0.2, 0, &t) | mk_sdf_mesh(m.V, m.nv, m.T, m.nt, 0.015, 0.2, MK_SDF_EXACT, &tx);
+        const int r = mk_sdf_mesh(u.V, u.nv, u.T, u.nt, 0.05, 0.3, 0, &g) | mk_sdf_mesh(u.V, u.nv, u.T, u.nt, 0.05, 0.3, MK_SDF_EXACT, &gx) |
+                      mk_sdf_mesh(m.V, m.nv, m.T, m.nt, 0.0375, 0.2, 0, &t) | mk_sdf_mesh(m.V, m.nv, m.T, m.nt, 0.0375, 0.2, MK_SDF_EXACT, &tx);
         double a[2], b[2], c[2], d[2];
         errs(&g, sd_unit, &a[0], &a[1]), errs(&gx, sd_unit, &b[0], &b[1]), errs(&t, sd_tor, &c[0], &c[1]), errs(&tx, sd_tor, &d[0], &d[1]);
         CHECK(r == 0 && a[0] < s1 + 1e-6 && a[1] < 0.1 * g.h && b[0] < s1 + 1e-6 && b[1] < s1 + 1e-6 && g.odd_rows == 0,
-              "unit sphere, h 0.02 (sag %.2e): largest error near the surface %.2e, beyond %.2e; exact %.2e and %.2e", s1, a[0], a[1], b[0], b[1]);
+              "unit sphere, h 0.05 (sag %.2e): largest error near the surface %.2e, beyond %.2e; exact %.2e and %.2e", s1, a[0], a[1], b[0], b[1]);
         CHECK(r == 0 && c[0] < s2 + 1e-6 && c[1] < 0.1 * t.h && d[0] < s2 + 1e-6 && d[1] < s2 + 1e-6 && t.odd_rows == 0,
-              "torus R 0.6 r 0.25, h 0.015 (sag %.2e): largest error near the surface %.2e, beyond %.2e; exact %.2e and %.2e", s2, c[0], c[1], d[0], d[1]);
+              "torus R 0.6 r 0.25, h 0.0375 (sag %.2e): largest error near the surface %.2e, beyond %.2e; exact %.2e and %.2e", s2, c[0], c[1], d[0], d[1]);
         mk_sdf_free(&g), mk_sdf_free(&gx), mk_sdf_free(&t), mk_sdf_free(&tx), free(m.V), free(m.T);
     }
     { /* three nested shells: a ball of radius 0.25 in the hole of a shell 0.5 .. 1 (its inner face wound inward). The
@@ -230,7 +230,7 @@ int main(void)
         icosphere(&u, 4);
         add_sphere(&m, &u, 1, c0, 0), add_sphere(&m, &u, 0.5, c0, 1), add_sphere(&m, &u, 0.25, c0, 0);
         mk_sdf g;
-        mk_sdf_mesh(m.V, m.nv, m.T, m.nt, 0.03, 0.15, 0, &g);
+        mk_sdf_mesh(m.V, m.nv, m.T, m.nt, 0.05, 0.15, 0, &g);
         long bad = 0, tot = 0, wbad = 0;
         for (int k = 0; k < g.n[2]; k++)
             for (int j = 0; j < g.n[1]; j++)

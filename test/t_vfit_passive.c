@@ -366,8 +366,31 @@ static void off_pole_band(void)
     CHECK(n==1 && err<1e-10,"non-modal violation between real-pole frequencies, bands %d/1, endpoint error %.3g < 1e-10",n,err);
 }
 
+static void conjugate_allpass(void)
+{
+    /* Each section has poles p, conj(p) and zeros -p, -conj(p). Its gain is one. */
+    const double section[][4] = {
+        {-0x1.6a3fda7f32601p+6, 0x1.3abc78e735547p+5, -0x1.6a3fda7f32601p+7, -0x1.a0ef716abac86p+8},
+        {-0x1.f4975204d8aa8p-3, 0x1.9f26ba7beb867p-7, -0x1.f4975204d8aa8p-2, -0x1.2dceb0a8f6999p+3}
+    };
+    int matched = 0;
+    for (int i = 0; i < 2; ++i) {
+        double complex p = z(section[i][0], section[i][1]), r = z(section[i][2], section[i][3]);
+        double complex poles[] = {p, conj(p)}, residues[] = {r, conj(r)};
+        double direct = 1;
+        mk_vfit_model m = {.order=2, .nout=1, .nin=1, .pole=poles, .residue=residues, .d=&direct};
+        mk_vfit_band band = {-1, -1};
+        int below = mk_vfit_bands(&m, 1 - 1e-3, &band, 1);
+        matched += below == 1 && band.lo == 0 && isinf(band.hi) && band.hi > 0;
+        matched += mk_vfit_bands(&m, 1, &band, 1) == 0;
+        matched += mk_vfit_bands(&m, 1 + 1e-3, &band, 1) == 0;
+    }
+    CHECK(matched == 6, "conjugate-pole all-pass sections at and around unit gain, %d/6 bands matched", matched);
+}
+
 int main(void)
 {
     bands_and_repair(); edges(); tangent(); singular_direction(); matrix_sweep(); near_unit_direct(); separated_scales(); off_pole_band();
+    conjugate_allpass();
     return wrong;
 }

@@ -364,8 +364,8 @@ static inline double mk_wind_walk_(const mk_wind *W, const double *p, double bet
 static inline double mk_wind_at(const mk_wind *W, const double *p, double beta, double *err)
 {
     if (!(beta >= 1)) {
-        if (err) *err = NAN;
-        return NAN;
+        if (err) *err = (double)NAN;
+        return (double)NAN;
     }
     if (err) *err = 0;
     if (!W->c || !W->B || !W->B->nt) return 0;

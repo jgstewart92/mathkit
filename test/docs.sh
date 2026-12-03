@@ -21,6 +21,12 @@ documented() {
     faults)
         n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_*.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
         grep -Fq "The headers hold $n test-only faults" README.md ;;
+    listed) # every planted fault is a word of check.sh's lists, but for the two it names as not caught
+        for n in $(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_*.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu); do
+            case $n in 372|423) continue ;; esac
+            grep -qw "$n" test/check.sh || return 1
+        done ;;
+    fdtd-rows) awk -f test/gen_fdtd_rows.awk include/mk_fdtd.h | cmp -s - include/mk_fdtd.h ;;
     *) return 2 ;;
     esac
 }
@@ -38,6 +44,8 @@ for release in 1.20.3 1.20.6 1.20.7 1.20.8 1.20.9; do
     row "changes-$release" "Changes for $release" "missing release entry"
 done
 row faults "README's fault count" "fault inventory and README disagree"
+row listed "faults listed in check.sh" "a header's planted fault is in no list"
+row fdtd-rows "generated FDTD row" "mk_fdtd.h's uniform row differs from the one test/gen_fdtd_rows.awk makes"
 row gmres "GMRES array overlap" "missing array separation requirement"
 row dsp-readme "near-Nyquist bound (README.md)" "missing tested band or tolerance"
 row dsp-header "near-Nyquist bound (include/mk_dsp.h)" "missing tested band or tolerance"

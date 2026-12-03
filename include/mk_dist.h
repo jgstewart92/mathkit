@@ -93,8 +93,8 @@ static inline double mk_lgamma1p_(double a)
 
 static inline double mk_lgamma(double x)
 {
-    if (isnan(x) || !(x > 0)) return NAN;
-    if (x == (double)INFINITY) return INFINITY;
+    if (isnan(x) || !(x > 0)) return (double)NAN;
+    if (x == (double)INFINITY) return (double)INFINITY;
     if (x >= 10) return (x - 0.5) * log(x) - x + 0.91893853320467274178 + mk_stirlerr_(x);
     if (x < 0.5) return mk_lgamma2_(x) - log1p(x) - log(x);
     if (x < 1.5) return mk_lgamma2_(x - 1) - log1p(x - 1);
@@ -128,14 +128,14 @@ static inline double mk_gamma_pre_big_(double a, double x)
     /* away from t = 1, a (t - 1 - log t) reaches about 745 while the factor is still a normal double, and its rounding in
        double went whole into exp (P 347 eps off at a 10, x 4e-17): taken in long double, under 745 2^-64 with x86-64's
        64-bit significand */
-    const long double t = (long double)x / a, D = (t - 1) - logl(t);
-    return sqrt(a / 6.28318530717958647693) * (double)expl(-(long double)a * D - mk_stirlerr_(a));
+    const long double t = (long double)x / (long double)a, D = (t - 1) - logl(t);
+    return sqrt(a / 6.28318530717958647693) * (double)expl(-(long double)a * D - (long double)mk_stirlerr_(a));
 }
 
 /* P (lower 1) or Q (lower 0) */
 static inline double mk_gamma_pq_(double a, double x, int lower)
 {
-    if (isnan(a) || isnan(x) || !(a > 0) || a > MK_DIST_AMAX || x < 0) return NAN;
+    if (isnan(a) || isnan(x) || !(a > 0) || a > MK_DIST_AMAX || x < 0) return (double)NAN;
     if (x == 0) return lower ? 0 : 1;
     if (x == (double)INFINITY) return lower ? 1 : 0;
 #if defined(MK_MUTATE) && MK_MUTATE == 560
@@ -232,7 +232,7 @@ static inline double mk_dist_solve_(mk_dist_q_ *q, double x0, int rising)
     const double u0 = log2(x0);
     x0 = exp2(u0); /* the point the bracket search starts from, so the direction is judged where it starts */
     const double g0 = mk_dist_qf_(x0, q);
-    if (isnan(g0)) return NAN;
+    if (isnan(g0)) return (double)NAN;
     if (g0 == 0) return x0;
     const int up = (g0 < 0) == (rising != 0); /* the root above x0 */
     mk_root_opts o;
@@ -240,7 +240,7 @@ static inline double mk_dist_solve_(mk_dist_q_ *q, double x0, int rising)
     o.maxit = 64; /* doublings in log2 x: from 1/2 to 2^63, far past the double range */
     mk_root_out r;
     const int e = mk_root_expand(mk_dist_qu_, q, u0, up ? u0 + 0.5 : u0 - 0.5, &o, &r);
-    if (e != 0) return NAN;
+    if (e != 0) return (double)NAN;
 #if defined(MK_MUTATE) && MK_MUTATE == 748
     if (0) { /* planted fault: no narrowing in log2 x */
 #else
@@ -250,7 +250,7 @@ static inline double mk_dist_solve_(mk_dist_q_ *q, double x0, int rising)
         mk_root_opts ou;
         mk_root_defaults(&ou);
         ou.xtol = 1;
-        if (mk_root_brent(mk_dist_qu_, q, r.lo, r.hi, &ou, &r) < 0) return NAN;
+        if (mk_root_brent(mk_dist_qu_, q, r.lo, r.hi, &ou, &r) < 0) return (double)NAN;
     }
     double lo = exp2(r.lo), hi = exp2(r.hi);
     if (lo == hi) return lo;
@@ -259,16 +259,16 @@ static inline double mk_dist_solve_(mk_dist_q_ *q, double x0, int rising)
     if (hinf) hi = DBL_MAX;     /* between the largest double and infinity, or past it */
     mk_root_defaults(&o);
     o.rtol = 0x1p-60; /* to two adjacent doubles: Brent's own 2 tol = 4 eps was most of the quantiles' error */
-    if (mk_root_brent(mk_dist_qf_, q, lo, hi, &o, &r) < 0) return lo0 ? 0 : hinf ? INFINITY : NAN;
+    if (mk_root_brent(mk_dist_qf_, q, lo, hi, &o, &r) < 0) return lo0 ? 0 : hinf ? (double)INFINITY : (double)NAN;
     return r.x;
 }
 
 /* x with P(a, x) = t (upper 0) or Q(a, x) = t (upper 1) */
 static inline double mk_gamma_inv_(double a, double t, int upper)
 {
-    if (isnan(a) || isnan(t) || !(a > 0) || a > MK_DIST_AMAX || t < 0 || t > 1) return NAN;
+    if (isnan(a) || isnan(t) || !(a > 0) || a > MK_DIST_AMAX || t < 0 || t > 1) return (double)NAN;
     if (t > 0.5) t = 1 - t, upper = !upper; /* exact: t in [1/2, 1] */
-    if (t == 0) return upper ? INFINITY : 0;
+    if (t == 0) return upper ? (double)INFINITY : 0;
     double z = mk_norm_quantile(t);
     if (upper) z = -z;
     const double w = 1 - 1 / (9 * a) + z / (3 * sqrt(a)); /* Wilson and Hilferty 1931 */
@@ -302,9 +302,9 @@ static inline double mk_norm_cdf(double x)
 /* Phi^-1(p): Wichura 1988, AS 241 PPND16 */
 static inline double mk_norm_quantile(double p)
 {
-    if (isnan(p) || p < 0 || p > 1) return NAN;
-    if (p == 0) return -INFINITY;
-    if (p == 1) return INFINITY;
+    if (isnan(p) || p < 0 || p > 1) return (double)NAN;
+    if (p == 0) return (double)-INFINITY;
+    if (p == 1) return (double)INFINITY;
     const double q = p - 0.5;
     if (fabs(q) <= 0.425) {
 #if defined(MK_MUTATE) && MK_MUTATE == 564
@@ -361,7 +361,7 @@ static inline double mk_chi2_tiny_q_(double x, double k)
 }
 static inline double mk_chi2_cdf(double x, double k)
 {
-    if (isnan(x) || isnan(k)) return NAN;
+    if (isnan(x) || isnan(k)) return (double)NAN;
     if (k > 0 && 0.5 * k == 0) return x <= 0 ? 0 : 1;
 #if defined(MK_MUTATE) && MK_MUTATE == 566
     return mk_gamma_p(0.5 * k, x < 0 ? 0 : x); /* planted fault: x not halved */
@@ -370,7 +370,7 @@ static inline double mk_chi2_cdf(double x, double k)
 }
 static inline double mk_chi2_upper(double x, double k)
 {
-    if (isnan(x)) return NAN;
+    if (isnan(x)) return (double)NAN;
 #if defined(MK_MUTATE) && MK_MUTATE == 1051
     ; /* planted fault 1051: k / 2 rounded to 0 passed on */
 #else
@@ -386,8 +386,8 @@ static inline double mk_chi2_quantile(double p, double k)
 static inline double mk_chi2_quantile_upper(double q, double k)
 {
     if (k > 0 && 0.5 * k == 0) {
-        if (!(q >= 0 && q <= 1)) return NAN;
-        if (q == 0) return INFINITY;
+        if (!(q >= 0 && q <= 1)) return (double)NAN;
+        if (q == 0) return (double)INFINITY;
         if (q > 1024 * k) return 0;
         return 2 * mk_gamma_inv_(DBL_MIN, (q / k) * (2 * DBL_MIN), 1);
     }
@@ -417,8 +417,8 @@ static inline double mk_beta_cf_(double a, double b, double x, double y)
        the other; the plain exp of the sum where a factor is past the normal range (-lb < 15 always) */
     const double fx = x < 0.5 ? pow(x, a) : exp(a * lx), fy = y < 0.5 ? pow(y, b) : exp(b * ly);
     /* the plain exp in long double: in double it lost |a log x| eps (the t tail 464 eps off at nu 15, t 1.1e21) */
-    const long double lxl = x < 0.5 ? logl(x) : log1pl(-(long double)y), lyl = y < 0.5 ? logl(y) : log1pl(-(long double)x);
-    const double pre = fx > 0x1p-1000 && fy > 0x1p-1000 ? fx * fy * exp(-lb) / a : (double)(expl(a * lxl + b * lyl - lb) / a);
+    const long double lxl = x < 0.5 ? logl((long double)x) : log1pl(-(long double)y), lyl = y < 0.5 ? logl((long double)y) : log1pl(-(long double)x);
+    const double pre = fx > 0x1p-1000 && fy > 0x1p-1000 ? fx * fy * exp(-lb) / a : (double)(expl((long double)a * lxl + (long double)b * lyl - (long double)lb) / (long double)a);
     if (pre == 0) return 0;
     const double tiny = 0x1p-1000;
     double c = 1, d = 1 - (a + b) * x / (a + 1);
@@ -469,7 +469,7 @@ static inline double mk_t_mid_(double s, double nu)
 
 static inline double mk_t_cdf(double t, double nu)
 {
-    if (isnan(t) || isnan(nu) || !(nu > 0) || (nu > 2 * MK_DIST_AMAX && nu != (double)INFINITY)) return NAN;
+    if (isnan(t) || isnan(nu) || !(nu > 0) || (nu > 2 * MK_DIST_AMAX && nu != (double)INFINITY)) return (double)NAN;
     if (nu == (double)INFINITY) return mk_norm_cdf(t);
     const double s = fabs(t), tail = mk_t_tail_(s, nu);
 #if defined(MK_MUTATE) && MK_MUTATE == 567
@@ -480,12 +480,12 @@ static inline double mk_t_cdf(double t, double nu)
 
 static inline double mk_t_quantile(double p, double nu)
 {
-    if (isnan(p) || isnan(nu) || !(nu > 0) || (nu > 2 * MK_DIST_AMAX && nu != (double)INFINITY) || p < 0 || p > 1) return NAN;
+    if (isnan(p) || isnan(nu) || !(nu > 0) || (nu > 2 * MK_DIST_AMAX && nu != (double)INFINITY) || p < 0 || p > 1) return (double)NAN;
     if (nu == (double)INFINITY) return mk_norm_quantile(p);
     if (p == 0.5) return 0;
     const int hi = p > 0.5;
     const double t = hi ? 1 - p : p; /* the smaller tail, exact */
-    if (t == 0) return hi ? INFINITY : -INFINITY;
+    if (t == 0) return hi ? (double)INFINITY : (double)-INFINITY;
     const double z = -mk_norm_quantile(t), z2 = z * z;
     /* Cornish-Fisher in 1 / nu (Abramowitz and Stegun 26.7.5, three terms), and the power law of the far tail */
     double s0 = z * (1 + (z2 + 1) / (4 * nu) + ((5 * z2 + 16) * z2 + 3) / (96 * nu * nu));

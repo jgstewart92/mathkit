@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "mk_par.h"
 
 #define MK_FDTD_C0 299792458.0
@@ -85,6 +86,10 @@ typedef struct {
 
 enum { MK_FDTD_PRE_E_, MK_FDTD_POST_E_, MK_FDTD_END_ };
 
+/* Rows with more material changes use the full coefficient arrays. */
+enum { MK_FDTD_RUNS_ = 8 };
+typedef struct { int end[MK_FDTD_RUNS_]; } mk_fdtd_runs_;
+
 struct mk_fdtd {
     int n[3], face[6];
     size_t stride[3], sites;
@@ -97,6 +102,8 @@ struct mk_fdtd {
     double *memory_[6][2];        /* only the selected boundary slabs */
     mk_fdtd_effect_ material_, wall_;
     double *electric_;            /* loaded E coefficients; storage_ keeps the base pair */
+    int inside_lo_[3], inside_hi_[3];
+    mk_fdtd_runs_ *runs_;
 };
 
 static inline size_t mk_fdtd_index(const mk_fdtd *s, int i, int j, int k)
@@ -114,6 +121,7 @@ static inline void mk_fdtd_free(mk_fdtd *s)
     free(s->electric_);
     free(s->storage_);
     free(s->geometry_);
+    free(s->runs_);
     free(s->profiles_);
     free(s->history_);
     *s = (mk_fdtd){0};
@@ -278,6 +286,13 @@ static inline int mk_fdtd_init(mk_fdtd *state, const mk_fdtd_config *cfg)
             }
         }
         depths[a] = pml_cells;
+        s.inside_lo_[a] = s.face[2*a] == MK_FDTD_CPML ? cfg->pml[2*a].cells : 1;
+        s.inside_hi_[a] = n - (s.face[2*a+1] == MK_FDTD_CPML ? cfg->pml[2*a+1].cells : 0);
+#if defined(MK_MUTATE) && MK_MUTATE == 3100
+        if (s.inside_lo_[a] > 1) --s.inside_lo_[a];
+#elif defined(MK_MUTATE) && MK_MUTATE == 3101
+        if (s.inside_hi_[a] < n) ++s.inside_hi_[a];
+#endif
         size_t extent = (size_t)n+1;
         geometry += 2*extent;
         if (pml_cells) {
@@ -375,6 +390,10 @@ static inline int mk_fdtd_init(mk_fdtd *state, const mk_fdtd_config *cfg)
                     if (!mk_fdtd_positive_(s.drive_[c][id])) goto fail;
                 }
     }
+    if (s.n[0] > 1 && s.n[1] > 1 && s.n[2] >= MK_FDTD_RUNS_) {
+        size_t rows = (size_t)(s.n[0]-1)*(size_t)(s.n[1]-1);
+        s.runs_ = calloc(6*rows,sizeof *s.runs_); /* optional; a dense row needs no extra storage */
+    }
     mk_fdtd_free(state);
     *state = s;
     return 1;
@@ -383,17 +402,43 @@ fail:
     return 0;
 }
 
-static inline double mk_fdtd_stretch_(mk_fdtd *s, int comp, int term, int d,
-                                      const int q[3], double derivative)
+typedef struct {
+    const mk_fdtd_profile_ *p;
+    double *psi;
+} mk_fdtd_strip_;
+
+static inline mk_fdtd_strip_ mk_fdtd_strip_make_(mk_fdtd *s, int c, int term, int d, int i, int j)
 {
-    const mk_fdtd_layer_ *l = &s->layer_[comp/3][d];
-    if (!l->profile) return derivative;
-    const mk_fdtd_profile_ *p = &l->profile[q[d]];
-    if (p->slot < 0) return derivative;
-    size_t id = (size_t)(d == 0 ? p->slot : q[0]) * l->stride[0] +
-                (size_t)(d == 1 ? p->slot : q[1]) * l->stride[1] +
-                (size_t)(d == 2 ? p->slot : q[2]);
-    double *psi = s->memory_[comp][term] + id;
+    const mk_fdtd_layer_ *l = &s->layer_[c/3][d];
+    if (!l->profile) return (mk_fdtd_strip_){0};
+    int q[3] = {i,j,0};
+    const mk_fdtd_profile_ *p = l->profile+q[d];
+    if (d != 2) {
+        if (p->slot < 0) return (mk_fdtd_strip_){0};
+#if defined(MK_MUTATE) && MK_MUTATE == 3118
+        q[d] = 0;
+#else
+        q[d] = p->slot;
+#endif
+    }
+    size_t u = (size_t)q[0]*l->stride[0] + (size_t)q[1]*l->stride[1];
+    return (mk_fdtd_strip_){p,s->memory_[c][term]+u};
+}
+
+static inline double mk_fdtd_strip_value_(mk_fdtd_strip_ strip, int d, int k, double derivative)
+{
+    const mk_fdtd_profile_ *p = strip.p;
+    if (!p) return derivative;
+    if (d == 2) {
+        p += k;
+        if (p->slot < 0) return derivative;
+#if defined(MK_MUTATE) && MK_MUTATE == 3119
+        k = 0;
+#else
+        k = p->slot;
+#endif
+    }
+    double *psi = strip.psi+k;
     *psi = p->decay * (*psi) + p->gain * derivative;
 #if defined(MK_MUTATE) && MK_MUTATE == 2060
     return derivative; /* drop the complete coordinate stretch */
@@ -404,54 +449,230 @@ static inline double mk_fdtd_stretch_(mk_fdtd *s, int comp, int term, int d,
 #endif
 }
 
+static inline double mk_fdtd_stretch_(mk_fdtd *s, int c, int term, int d, const int q[3],
+                                      double derivative)
+{
+    return mk_fdtd_strip_value_(mk_fdtd_strip_make_(s,c,term,d,q[0],q[1]),d,q[2],derivative);
+}
+
+static inline double mk_fdtd_difference_(double plus, double minus, double width)
+{
+    return (plus-minus)/width;
+}
+
+static inline double mk_fdtd_advance_(int magnetic, double old, double keep, double drive,
+                                      double db, double dd)
+{
+    double curl = magnetic ? dd-db : db-dd;
+#if defined(MK_MUTATE) && MK_MUTATE == 2055
+    if (magnetic) curl = -curl;
+#elif defined(MK_MUTATE) && MK_MUTATE == 2056
+    if (!magnetic) curl *= 0.97;
+#endif
+    double value = keep*old + drive*curl;
+#if defined(MK_MUTATE) && MK_MUTATE == 2059
+    if (!magnetic) value *= 0.99999;
+#endif
+    return value;
+}
+
+static inline void mk_fdtd_boundary_row_(mk_fdtd *s, int magnetic, int a, int i, int j,
+                                          int first, int end)
+{
+    int c = 3*magnetic+a, b = (a+1)%3, d = (a+2)%3;
+    const double *vb = s->field[3*(1-magnetic)+b], *vd = s->field[3*(1-magnetic)+d];
+    mk_fdtd_strip_ bs = mk_fdtd_strip_make_(s,c,0,b,i,j), ds = mk_fdtd_strip_make_(s,c,1,d,i,j);
+    for (int k = first; k < end; ++k) {
+        size_t u = mk_fdtd_index(s,i,j,k);
+        if (s->drive_[c][u] == 0.0) {
+            s->field[c][u] = 0.0;
+            continue;
+        }
+        int q[3] = {i,j,k};
+        double db, dd;
+        if (magnetic) {
+            db = mk_fdtd_difference_(vd[u+s->stride[b]],vd[u],s->d_[b][q[b]]);
+            dd = mk_fdtd_difference_(vb[u+s->stride[d]],vb[u],s->d_[d][q[d]]);
+        } else {
+            double bplus = q[b] < s->n[b] ? vd[u] : 0.0;
+            double bminus = q[b] > 0 ? vd[u-s->stride[b]] : 0.0;
+            double dplus = q[d] < s->n[d] ? vb[u] : 0.0;
+            double dminus = q[d] > 0 ? vb[u-s->stride[d]] : 0.0;
+#if defined(MK_MUTATE) && MK_MUTATE == 2058
+            if (q[b] == 0) bplus = 0.0; /* suppress the PMC half-cell flux */
+#endif
+            db = mk_fdtd_difference_(bplus,bminus,s->dual_[b][q[b]]);
+            dd = mk_fdtd_difference_(dplus,dminus,s->dual_[d][q[d]]);
+        }
+        db = mk_fdtd_strip_value_(bs,b,k,db);
+        dd = mk_fdtd_strip_value_(ds,d,k,dd);
+        s->field[c][u] = mk_fdtd_advance_(magnetic,s->field[c][u],s->keep_[c][u],s->drive_[c][u],db,dd);
+    }
+}
+
+static inline void mk_fdtd_runs_make_(mk_fdtd_runs_ *r, const double *keep, const double *drive,
+                                       int first, int end)
+{
+    int count = 0;
+    for (int k = first + 1; k < end; ++k) {
+        int same_keep = memcmp(keep+k,keep+first,sizeof *keep) == 0;
+        int same_drive = memcmp(drive+k,drive+first,sizeof *drive) == 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 3110
+        same_keep = 1;
+#elif defined(MK_MUTATE) && MK_MUTATE == 3111
+        same_drive = 1;
+#endif
+        if (same_keep && same_drive) continue;
+#if defined(MK_MUTATE) && MK_MUTATE == 3113
+        if (++count == MK_FDTD_RUNS_) { r->end[0] = end; return; }
+#else
+        if (++count == MK_FDTD_RUNS_) { r->end[0] = -1; return; }
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 3112
+        r->end[count-1] = k+1;
+#else
+        r->end[count-1] = k;
+#endif
+        first = k;
+    }
+    r->end[count] = end;
+}
+
+static inline void mk_fdtd_interior_row_(mk_fdtd *s, int magnetic, int a, int i, int j,
+                                          int first, int end, int shared)
+{
+    int c = 3*magnetic+a, b = (a+1)%3, d = (a+2)%3;
+    size_t u = mk_fdtd_index(s,i,j,0);
+    int q[3] = {i,j,0};
+    const double *vb = s->field[3*(1-magnetic)+b]+u, *vd = s->field[3*(1-magnetic)+d]+u;
+    const double *bp = magnetic ? vd+s->stride[b] : vd;
+    const double *bm = magnetic ? vd : vd-s->stride[b];
+#if defined(MK_MUTATE) && MK_MUTATE == 3106
+    if (magnetic) bp = bm;
+#endif
+    const double *dp = magnetic ? vb+s->stride[d] : vb;
+    const double *dm = magnetic ? vb : vb-s->stride[d];
+#if defined(MK_MUTATE) && MK_MUTATE == 3107
+    if (!magnetic) dm = dp;
+#endif
+    const double *bw = (magnetic ? s->d_[b] : s->dual_[b])+q[b];
+    const double *dw = (magnetic ? s->d_[d] : s->dual_[d])+q[d];
+#if defined(MK_MUTATE) && MK_MUTATE == 3108
+    if (!magnetic) bw = s->d_[b]+q[b];
+#elif defined(MK_MUTATE) && MK_MUTATE == 3109
+    if (magnetic && d == 2) dw = s->dual_[d]+q[d];
+#endif
+    double *restrict field = s->field[c]+u;
+    const double *keep = s->keep_[c]+u, *drive = s->drive_[c]+u;
+    if (shared) {
+        double gain = drive[first], retention = keep[first];
+#if defined(MK_MUTATE) && MK_MUTATE == 3116
+        retention = 0.0;
+#elif defined(MK_MUTATE) && MK_MUTATE == 3117
+        gain *= 0.5;
+#endif
+        if (gain == 0.0) {
+#if defined(MK_MUTATE) && MK_MUTATE == 3114
+            for (int k = first; k < end; ++k) field[k] = -0.0;
+#else
+            for (int k = first; k < end; ++k) field[k] = 0.0;
+#endif
+        } else {
+            MK_OMP_(omp simd)
+            for (int k = first; k < end; ++k) {
+                /* Begin generated uniform body. */
+                double db = mk_fdtd_difference_(bp[k],bm[k],bw[b == 2 ? k : 0]);
+                double dd = mk_fdtd_difference_(dp[k],dm[k],dw[d == 2 ? k : 0]);
+                field[k] = mk_fdtd_advance_(magnetic,field[k],retention,gain,db,dd);
+                /* End generated uniform body. */
+            }
+        }
+    } else {
+        for (int k = first; k < end; ++k) {
+#if defined(MK_MUTATE) && MK_MUTATE == 3115
+            if (drive[k] == 0.0) { field[k] = -0.0; continue; }
+#else
+            if (drive[k] == 0.0) { field[k] = 0.0; continue; }
+#endif
+            /* Begin per-site body. */
+            double db = mk_fdtd_difference_(bp[k],bm[k],bw[b == 2 ? k : 0]);
+            double dd = mk_fdtd_difference_(dp[k],dm[k],dw[d == 2 ? k : 0]);
+            field[k] = mk_fdtd_advance_(magnetic,field[k],keep[k],drive[k],db,dd);
+            /* End per-site body. */
+        }
+    }
+}
+
+static inline void mk_fdtd_plane_(mk_fdtd *s, int magnetic, int a, int i)
+{
+    int mid_x = magnetic ? a != 0 : a == 0;
+    int end_y = s->n[1] + (magnetic ? a == 1 : a != 1);
+    int end_z = s->n[2] + (magnetic ? a == 2 : a != 2);
+    if (i > s->n[0]-mid_x) return;
+    for (int j = 0; j < end_y; ++j) {
+        int low = a == 2 ? 0 : s->inside_lo_[2];
+        int high = a == 2 ? end_z : s->inside_hi_[2];
+        /* The curl never differentiates along the component's own axis. */
+        if (i == 0 || i == s->n[0] || j == 0 || j == s->n[1] || low >= high ||
+            (a != 0 && (i < s->inside_lo_[0] || i >= s->inside_hi_[0])) ||
+            (a != 1 && (j < s->inside_lo_[1] || j >= s->inside_hi_[1]))) {
+            mk_fdtd_boundary_row_(s,magnetic,a,i,j,0,end_z);
+        } else {
+#if defined(MK_MUTATE) && MK_MUTATE == 3104
+            mk_fdtd_boundary_row_(s,magnetic,a,i,j,0,low-1);
+#else
+            mk_fdtd_boundary_row_(s,magnetic,a,i,j,0,low);
+#endif
+            int first = low, end = high;
+#if defined(MK_MUTATE) && MK_MUTATE == 3102
+            ++first;
+#elif defined(MK_MUTATE) && MK_MUTATE == 3103
+            --end;
+#endif
+            mk_fdtd_runs_ *r = NULL;
+            if (s->runs_) {
+                int c = 3*magnetic+a;
+                size_t x = (size_t)(s->n[0]-1), y = (size_t)(s->n[1]-1);
+                r = s->runs_ + ((size_t)c*x+(size_t)(i-1))*y+(size_t)(j-1);
+                /* Sheets and material loads are installed before the first step. */
+                if (!r->end[0] || s->steps == 0) {
+                    size_t u = mk_fdtd_index(s,i,j,0);
+                    mk_fdtd_runs_make_(r,s->keep_[c]+u,s->drive_[c]+u,first,end);
+                }
+            }
+            if (!r || r->end[0] < 0) {
+                mk_fdtd_interior_row_(s,magnetic,a,i,j,first,end,0);
+            } else {
+                for (int n = 0; first < end; ++n) {
+                    mk_fdtd_interior_row_(s,magnetic,a,i,j,first,r->end[n],1);
+                    first = r->end[n];
+                }
+            }
+#if defined(MK_MUTATE) && MK_MUTATE == 3105
+            mk_fdtd_boundary_row_(s,magnetic,a,i,j,high < end_z ? high+1 : high,end_z);
+#else
+            mk_fdtd_boundary_row_(s,magnetic,a,i,j,high,end_z);
+#endif
+        }
+    }
+}
+
 static inline void mk_fdtd_phase_(mk_fdtd *s, int magnetic)
 {
-    /* Each iteration writes its own field and its own two history slots.
-       The end of the H sweep is a barrier before the E sweep reads it. */
-    MK_OMP_(omp parallel for schedule(static) if(s->sites >= 4096 && s->n[0] > 1))
-    for (int i = 0; i <= s->n[0]; ++i) {
-        for (int a = 0; a < 3; ++a) {
-            int c = magnetic*3 + a, b = (a+1)%3, d = (a+2)%3;
-            int mid[3];
-            for (int h = 0; h < 3; ++h) mid[h] = magnetic ? h != a : h == a;
-            if (i > s->n[0] - mid[0]) continue;
-            const double *vb = s->field[(1-magnetic)*3+b], *vd = s->field[(1-magnetic)*3+d];
-            for (int j = 0; j <= s->n[1] - mid[1]; ++j)
-                for (int k = 0; k <= s->n[2] - mid[2]; ++k) {
-                    size_t u = mk_fdtd_index(s,i,j,k);
-                    if (s->drive_[c][u] == 0.0) {
-                        s->field[c][u] = 0.0;
-                        continue;
-                    }
-                    int q[3] = {i,j,k};
-                    double db, dd;
-                    if (magnetic) {
-                        db = (vd[u+s->stride[b]] - vd[u]) / s->d_[b][q[b]];
-                        dd = (vb[u+s->stride[d]] - vb[u]) / s->d_[d][q[d]];
-                    } else {
-                        double bplus = q[b] < s->n[b] ? vd[u] : 0.0;
-                        double bminus = q[b] > 0 ? vd[u-s->stride[b]] : 0.0;
-                        double dplus = q[d] < s->n[d] ? vb[u] : 0.0;
-                        double dminus = q[d] > 0 ? vb[u-s->stride[d]] : 0.0;
-#if defined(MK_MUTATE) && MK_MUTATE == 2058
-                        if (q[b] == 0) bplus = 0.0; /* suppress the PMC half-cell flux */
-#endif
-                        db = (bplus-bminus) / s->dual_[b][q[b]];
-                        dd = (dplus-dminus) / s->dual_[d][q[d]];
-                    }
-                    db = mk_fdtd_stretch_(s,c,0,b,q,db);
-                    dd = mk_fdtd_stretch_(s,c,1,d,q,dd);
-                    double curl = magnetic ? dd-db : db-dd;
-#if defined(MK_MUTATE) && MK_MUTATE == 2055
-                    if (magnetic) curl = -curl;
-#elif defined(MK_MUTATE) && MK_MUTATE == 2056
-                    if (!magnetic) curl *= 0.97;
-#endif
-                    s->field[c][u] = s->keep_[c][u]*s->field[c][u] + s->drive_[c][u]*curl;
-#if defined(MK_MUTATE) && MK_MUTATE == 2059
-                    if (!magnetic) s->field[c][u] *= 0.99999;
-#endif
-                }
+    /* Separate outlined loops keep the difference direction fixed in each sweep. */
+    if (magnetic) {
+        MK_OMP_(omp parallel for schedule(static) if(s->sites >= 4096 && s->n[0] > 1))
+        for (int i = 0; i <= s->n[0]; ++i) {
+            mk_fdtd_plane_(s,1,0,i);
+            mk_fdtd_plane_(s,1,1,i);
+            mk_fdtd_plane_(s,1,2,i);
+        }
+    } else {
+        MK_OMP_(omp parallel for schedule(static) if(s->sites >= 4096 && s->n[0] > 1))
+        for (int i = 0; i <= s->n[0]; ++i) {
+            mk_fdtd_plane_(s,0,0,i);
+            mk_fdtd_plane_(s,0,1,i);
+            mk_fdtd_plane_(s,0,2,i);
         }
     }
 }

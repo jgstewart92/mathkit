@@ -1,6 +1,6 @@
 /* mathkit: the squared Euclidean distance transform of a float grid, in place (Felzenszwalb and Huttenlocher 2012: the
    lower envelope of parabolas along each axis, separable). Single precision with breakpoints in double, every step in
-   one fixed order. GPU parity with b580kit's bk_edt3 is NOT VERIFIED for this breakpoint correction.
+   one fixed order. Parity with the GPU kit's form is not verified for this breakpoint correction.
    A grid point's value is 0 at a source
    and a large finite value elsewhere (MK_EDT_FAR, 1e20, is the convention); the result is, per point, the least over
    sources of the squared distance in grid steps plus the source's value. Needs -ffp-contract=off and FLT_EVAL_METHOD 0

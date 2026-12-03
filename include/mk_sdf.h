@@ -1,6 +1,6 @@
 /* mathkit: a triangle mesh to a signed distance grid, negative inside (after Batty's SDFGen, 2007). Header only, C23.
-   mk_sdf_mesh grids the mesh's box plus a margin, mk_sdf_mesh_box a given box; mk_sdf_sample interpolates; mk_sdf_free
-   frees. mk_sdf_vox_box gives a box's inside alone, a byte a node: mk_sdf_mesh_box's signs without its distances, at
+   mk_sdf_mesh grids the mesh's box plus a margin, mk_sdf_mesh_box a given box; mk_sdf_sample interpolates, mk_sdf_sample_fields
+   several fields on the same nodes; mk_sdf_free frees. mk_sdf_vox_box gives a box's inside alone, a byte a node: mk_sdf_mesh_box's signs without its distances, at
    about the cost of the sign (mk_sdf_vox_free frees it). The mesh is double precision in mk_geom's layout (V[3 nv],
    T[3 nt]). Distances are float (rounded to 24 bits; beyond FLT_MAX, 3.4e38, they read inf), on the nodes
    lo + h (i, j, k) at index (k n1 + j) n0 + i.
@@ -252,7 +252,7 @@ static inline void mk_sdf_wind_blk_(const double *V, const int *T, int nt, const
 static inline int mk_sdf_near_(const double *V, const int *T, int nt, const mk_sdf_lat_ *L, size_t id, float *phi, mk_sdf_x_ **xs, size_t *capx)
 {
     const int i = (int)(id % (size_t)L->n[0]), j = (int)(id / (size_t)L->n[0] % (size_t)L->n[1]), k = (int)(id / ((size_t)L->n[0] * (size_t)L->n[1]));
-    const double p[3] = {mk_sdf_p_(L, 0, i), mk_sdf_p_(L, 1, j), mk_sdf_p_(L, 2, k)}, a = fabsf(phi[id]);
+    const double p[3] = {mk_sdf_p_(L, 0, i), mk_sdf_p_(L, 1, j), mk_sdf_p_(L, 2, k)}, a = (double)fabsf(phi[id]);
     const long m = mk_sdf_rowx_(V, T, nt, p[1] + 0.0123 * a, p[2] + 0.0157 * a, xs, capx);
     if (m < 0) return -1;
     int in;
@@ -271,7 +271,7 @@ static inline int mk_sdf_check_(const double *V, int nv, const int *T, int nt, d
 {
     if (nv < 1 || nt < 1) return -1;
     for (size_t q = 0; q < 3 * (size_t)nv; q++) if (!isfinite(V[q])) return -1;
-    for (int a = 0; a < 3; a++) in[a] = INFINITY, in[3 + a] = -INFINITY;
+    for (int a = 0; a < 3; a++) in[a] = (double)INFINITY, in[3 + a] = (double)-INFINITY;
     for (size_t q = 0; q < 3 * (size_t)nt; q++) {
         if (T[q] < 0 || T[q] >= nv) return -1;
         for (int a = 0; a < 3; a++) in[a] = fmin(in[a], V[3 * (size_t)T[q] + a]), in[3 + a] = fmax(in[3 + a], V[3 * (size_t)T[q] + a]);
@@ -709,11 +709,10 @@ static inline int mk_sdf_vox_box(const double *V, int nv, const int *T, int nt, 
 #endif
     return 0;
 }
-/* The distance at p by trilinear interpolation, p clamped to the grid's box. NaN for a NaN coordinate or a grid with no
-   data. */
-static inline double mk_sdf_sample(const mk_sdf *g, const double *p)
+/* The cell of p, clamped to the grid's box: its eight nodes' indices and trilinear weights. 0 for a NaN coordinate */
+static inline int mk_sdf_cell_(const mk_sdf *g, const double *p, size_t at[8], double w[8])
 {
-    if (!g->d || isnan(p[0]) || isnan(p[1]) || isnan(p[2])) return NAN;
+    if (isnan(p[0]) || isnan(p[1]) || isnan(p[2])) return 0;
     int i0[3];
     double t[3];
     for (int a = 0; a < 3; a++) {
@@ -725,21 +724,48 @@ static inline double mk_sdf_sample(const mk_sdf *g, const double *p)
         if (i < 0) i = 0;
         i0[a] = i, t[a] = g->n[a] > 1 ? f - i : 0;
     }
-    double v = 0;
     for (int q = 0; q < 8; q++) {
         int c[3];
-        double w = 1;
+        w[q] = 1;
         for (int a = 0; a < 3; a++) {
             const int s = (q >> a) & 1;
             c[a] = i0[a] + s < g->n[a] ? i0[a] + s : i0[a];
-            w *= s ? t[a] : 1 - t[a];
+            w[q] *= s ? t[a] : 1 - t[a];
         }
-#if defined(MK_MUTATE) && MK_MUTATE == 1087
-        v += w * (double)g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])]; /* planted fault 1087: 0 inf */
-#else
-        if (w != 0) v += w * (double)g->d[(size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2])];
-#endif
+        at[q] = (size_t)c[0] + (size_t)g->n[0] * ((size_t)c[1] + (size_t)g->n[1] * (size_t)c[2]);
     }
+    return 1;
+}
+static inline double mk_sdf_blend_(const float *d, const size_t at[8], const double w[8])
+{
+    double v = 0;
+    for (int q = 0; q < 8; q++)
+#if defined(MK_MUTATE) && MK_MUTATE == 1087
+        v += w[q] * (double)d[at[q]]; /* planted fault 1087: 0 inf */
+#else
+        if (w[q] != 0) v += w[q] * (double)d[at[q]];
+#endif
     return v;
+}
+/* The distance at p by trilinear interpolation, p clamped to the grid's box. NaN for a NaN coordinate or a grid with no
+   data. */
+static inline double mk_sdf_sample(const mk_sdf *g, const double *p)
+{
+    size_t at[8];
+    double w[8];
+    return g->d && mk_sdf_cell_(g, p, at, w) ? mk_sdf_blend_(g->d, at, w) : (double)NAN;
+}
+/* m fields on g's nodes at one point, the cell found once: out[j] is what mk_sdf_sample gives for a grid that holds d[j],
+   bit for bit (NaN for a NULL d[j]). Only g's n, lo and h are read. */
+static inline void mk_sdf_sample_fields(const mk_sdf *g, int m, const float *const *d, const double *p, double *out)
+{
+    size_t at[8];
+    double w[8];
+#if defined(MK_MUTATE) && MK_MUTATE == 3200
+    const double q[3] = {(float)p[0], (float)p[1], (float)p[2]}; /* planted fault: the point in single precision */
+    p = q;
+#endif
+    const int ok = mk_sdf_cell_(g, p, at, w);
+    for (int j = 0; j < m; j++) out[j] = ok && d[j] ? mk_sdf_blend_(d[j], at, w) : (double)NAN;
 }
 #endif

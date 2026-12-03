@@ -187,7 +187,22 @@ static inline int mk_svd_core_(double *w, int mm, int nn, double *ut, double *vt
             }
             continue;
         }
-        if (++steps > 30 * nn) return -1;
+        if (steps == 30 * nn) {
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2660) /* planted fault: refuse rounding-sized couplings at the QR limit */
+            /* At the step limit, equal singular values can still have a coupling of a few ulps.
+               Split only the current block, after all paths that converge at the usual tolerance. */
+            int split = 0;
+            for (int i = lo; i < hi; i++) {
+                if (fabs(f[i]) <= 0x1p-51 * (fabs(d[i]) + fabs(d[i + 1]))) {
+                    f[i] = 0;
+                    split = 1;
+                }
+            }
+            if (split) continue;
+#endif
+            return -1;
+        }
+        steps++;
         /* Wilkinson's shift: the eigenvalue of B^T B's trailing 2 x 2 nearer its last entry */
         double fa = hi - 1 > lo ? f[hi - 2] : 0;
         double t11 = d[hi - 1] * d[hi - 1] + fa * fa, t12 = d[hi - 1] * f[hi - 1], t22 = d[hi] * d[hi] + f[hi - 1] * f[hi - 1];

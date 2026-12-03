@@ -1,26 +1,19 @@
-/* mk_vec.h: quaternion and transform identities on 1000 random rotations, integration at a constant rate against the
-   exact turn, normalization across the exponent range, NaN propagation, mk_lerp at its ends, and the version string. */
+/* Quaternion and transform identities, integration, normalization, NaNs, interpolation and the kit version. */
+#define _XOPEN_SOURCE 700
 #include "../include/mk_vec.h"
 #include "../include/mk_version.h"
-#include <stdlib.h>
 #include <string.h>
 #include "t.h"
-
+static void changes_rows(const char *program);
 static double vd(mk_v3 a, mk_v3 b) { return mk_v3_dist(a, b); }
 static mk_v3 rv(void)
 {
     const double x = t_rand(), y = t_rand(), z = t_rand();
     return mk_v3_make(x, y, z);
 }
-
-int main(void)
+int main(int argc, char **argv)
 {
-    const char *versions[] = {"1.20.3", "1.20.6", "1.20.7", "1.20.8", "1.20.9"};
-    for (size_t i = 0; i < sizeof versions / sizeof versions[0]; i++) {
-        char command[64];
-        snprintf(command, sizeof command, "sh test/docs.sh changes-%s", versions[i]);
-        CHECK(system(command) == 0, "Changes lists version %s", versions[i]);
-    }
+    changes_rows(argc ? argv[0] : NULL);
     mk_v3 r = mk_q_rotate(mk_q_axis_angle(mk_v3_make(0, 0, 1), T_PI / 2), mk_v3_make(1, 0, 0));
     CHECK(vd(r, mk_v3_make(0, 1, 0)) < 1e-15, "x turned 90 deg about z is y (error %.2g)", vd(r, mk_v3_make(0, 1, 0)));
     double worst_c = 0, worst_m = 0, worst_u = 0, worst_x = 0, worst_l = 0;
@@ -53,7 +46,7 @@ int main(void)
     double ie = vd(mk_q_rotate(q, mk_v3_make(1, 2, 3)), mk_q_rotate(e, mk_v3_make(1, 2, 3)));
     CHECK(ie < 1e-12, "1000 steps at constant omega equal one turn of omega t (error %.2g)", ie);
     CHECK(mk_v3_len(mk_v3_norm(mk_v3_make(0, 0, 0))) == 0, "the unit vector of zero is zero, not NaN");
-    CHECK(strcmp(MK_VERSION, "1.24.0") == 0 && MK_VERSION_MAJOR == 1 && MK_VERSION_MINOR == 24 && MK_VERSION_PATCH == 0, "mathkit version %s", MK_VERSION);
+    CHECK(strcmp(MK_VERSION, "1.31.0") == 0 && MK_VERSION_MAJOR == 1 && MK_VERSION_MINOR == 31 && MK_VERSION_PATCH == 0, "mathkit version %s", MK_VERSION);
     { /* a zero axis gives the identity */
         mk_quat z = mk_q_axis_angle(mk_v3_make(0, 0, 0), 1);
         CHECK(z.w == 1 && z.x == 0 && z.y == 0 && z.z == 0, "a zero axis gives the identity (got %g, %g, %g, %g)", z.w, z.x, z.y, z.z);
@@ -100,4 +93,44 @@ void vec_range_rows(void)
     CHECK(mk_v3_len(v) == v.x && mk_v3_len(tiny) == tiny.x && isfinite(q.w) && isfinite(q.x), "mk_v3_len of (2^600, 0, 0) and (2^-600, 0, 0) exactly, and the rotation of the first finite");
     v = mk_q_rotate((mk_quat){0, 0, 0, 1}, (mk_v3){0x1p1023, 0, 0});
     CHECK(v.x == -0x1p1023 && v.y == 0 && v.z == 0, "a half turn about z of (2^1023, 0, 0): (%a, %g, %g), (-2^1023, 0, 0)", v.x, v.y, v.z);
+}
+
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* A test binary can live in the tree root or one directory below it. */
+static int enter_docs_tree(const char *file)
+{
+    char *path = file ? realpath(file, NULL) : NULL;
+    if (!path) return 0;
+    int found = 0;
+    for (int level = 0; level < 2 && !found; ++level) {
+        char *slash = strrchr(path, '/');
+        if (!slash) break;
+        *slash = '\0';
+        int dir = open(*path ? path : "/", O_RDONLY);
+        if (dir < 0) continue;
+        found = faccessat(dir, "test/docs.sh", R_OK, 0) == 0 &&
+                faccessat(dir, "README.md", R_OK, 0) == 0 && fchdir(dir) == 0;
+        close(dir);
+    }
+    free(path);
+    return found;
+}
+
+static void changes_rows(const char *program)
+{
+    if (!enter_docs_tree("/proc/self/exe") &&
+        !(program && strchr(program, '/') && enter_docs_tree(program)) &&
+        !(__FILE__[0] == '/' && enter_docs_tree(__FILE__))) {
+        SKIP("Changes entries (could not locate test/docs.sh and README.md)");
+        return;
+    }
+    const char *versions[] = {"1.20.3", "1.20.6", "1.20.7", "1.20.8", "1.20.9"};
+    for (size_t i = 0; i < sizeof versions / sizeof versions[0]; i++) {
+        char command[64];
+        snprintf(command, sizeof command, "sh test/docs.sh changes-%s", versions[i]);
+        CHECK(system(command) == 0, "Changes lists version %s", versions[i]);
+    }
 }

@@ -140,7 +140,7 @@ static inline int mk_gmres_op(int n, mk_op_fn *A, void *actx, mk_op_fn *M, void 
                               double *work, mk_gmres_report *rep)
 {
     const mk_gmres_opts o = opt ? *opt : mk_gmres_defaults();
-    mk_gmres_report q = {0, 0, 0, NAN, NAN};
+    mk_gmres_report q = {0, 0, 0, (double)NAN, (double)NAN};
     if (rep) *rep = q;
     if (n < 0 || !A || !b || !x || o.restart < 1 || o.restart > MK_GMRES_MAXM || o.maxit < 0 || !(o.rtol >= 0) || !(o.atol >= 0)) return -1;
     const int m = o.restart;
@@ -184,7 +184,7 @@ static inline int mk_gmres_op(int n, mk_op_fn *A, void *actx, mk_op_fn *M, void 
         q.nop++;
         MK_PAR_FOR_(n, i0, i1, mk_gm_subscale_blk_(b, w, e, r, i0, i1));
     }
-    double rn = NAN, betap = INFINITY;
+    double rn = (double)NAN, betap = (double)INFINITY;
     for (;;) {
         double beta = sqrt(mk_dot_(r, r, n));
 #if defined(MK_MUTATE) && MK_MUTATE == 1067
@@ -337,7 +337,7 @@ static inline int mk_gm_pc_(void *c, const double *r, double *z)
    MK_PC_MEANFREE included, is -1); otherwise as mk_gmres_op, its work allocated within the call */
 static inline int mk_gmres(const mk_csr *A, const double *b, double *x, int precond, const mk_gmres_opts *opt, mk_gmres_report *rep)
 {
-    if (rep) *rep = (mk_gmres_report){0, 0, 0, NAN, NAN};
+    if (rep) *rep = (mk_gmres_report){0, 0, 0, (double)NAN, (double)NAN};
     if (!A || A->n < 0 || (precond & ~15) || precond > MK_PC_IC0) return -1;
     mk_gm_csr_ g = {A, {0}};
     if (mk_pc_build_(&g.P, A, precond)) return -1;

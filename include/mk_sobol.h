@@ -776,7 +776,7 @@ static inline int mk_sobol_scramble(mk_sobol *s, uint64_t seed)
    mk_radinv(n, 3), mk_radinv(n, 5), ...). NaN for b below 2. */
 static inline double mk_radinv(uint64_t n, unsigned b)
 {
-    if (b < 2) return NAN;
+    if (b < 2) return (double)NAN;
     const uint64_t lim = (1ULL << 53) / b;
     uint64_t r = 0, den = 1;
     while (n && den <= lim) {

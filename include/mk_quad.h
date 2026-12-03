@@ -92,14 +92,14 @@ static inline double mk_gk15(mk_qfn f, void *ctx, double a, double b, double *er
 #else
     if (!isfinite(k) || !isfinite(g)) {
 #endif
-        long double kl = (long double)fc * mk_gk15_wk_[7], gl = (long double)fc * mk_gk15_wg_[3];
+        long double kl = (long double)fc * (long double)mk_gk15_wk_[7], gl = (long double)fc * (long double)mk_gk15_wg_[3];
         for (int j = 0; j < 7; j++) {
-            long double v = (long double)fv[2 * j] + fv[2 * j + 1];
-            kl += mk_gk15_wk_[j] * v;
-            if (j % 2 == 1) gl += mk_gk15_wg_[j / 2] * v;
+            long double v = (long double)fv[2 * j] + (long double)fv[2 * j + 1];
+            kl += (long double)mk_gk15_wk_[j] * v;
+            if (j % 2 == 1) gl += (long double)mk_gk15_wg_[j / 2] * v;
         }
-        if (err) *err = (double)fabsl((kl - gl) * h);
-        return (double)(kl * h);
+        if (err) *err = (double)fabsl((kl - gl) * (long double)h);
+        return (double)(kl * (long double)h);
     }
     if (err) *err = fabs((k - g) * h);
     return k * h;
@@ -110,11 +110,11 @@ static inline double mk_gk15(mk_qfn f, void *ctx, double a, double b, double *er
    memory or maxint >= 2^29 (refused before f is called or anything is allocated). */
 static inline double mk_quad_adapt(mk_qfn f, void *ctx, double a, double b, double abstol, double reltol, int maxint, double *err, int *status)
 {
-    if (err) *err = NAN;
-    if (maxint >= (1 << 29)) { if (status) *status = -1; return NAN; } /* 4 * i + 3 stays inside an int */
+    if (err) *err = (double)NAN;
+    if (maxint >= (1 << 29)) { if (status) *status = -1; return (double)NAN; } /* 4 * i + 3 stays inside an int */
     if (maxint < 1) maxint = 1;
     double *iv = malloc(sizeof(double) * 4 * (size_t)maxint); /* a, b, value, error */
-    if (!iv) { if (status) *status = -1; return NAN; }
+    if (!iv) { if (status) *status = -1; return (double)NAN; }
     int m = 1;
     iv[0] = a, iv[1] = b, iv[2] = mk_gk15(f, ctx, a, b, &iv[3]);
     double tot, et;

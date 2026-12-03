@@ -38,7 +38,7 @@ static inline void mk_rk4_step(mk_odefn f, void *ctx, int n, double t, double *y
 #else
         if (isfinite(s)) y[i] += h / 6 * s;
 #endif
-        else y[i] += (double)((long double)h / 6 * ((long double)k1[i] + 2 * (long double)k2[i] + 2 * (long double)k3[i] + k4[i]));
+        else y[i] += (double)((long double)h / 6 * ((long double)k1[i] + 2 * (long double)k2[i] + 2 * (long double)k3[i] + (long double)k4[i]));
     }
 #endif
 }
@@ -72,7 +72,7 @@ static inline int mk_dopri(mk_odefn f, void *ctx, int n, double t0, double *y, d
 #endif
     double span = t1 - t0, dir = span >= 0 ? 1 : -1, t = t0;
     /* a NaN or infinite *h picks one too, of at least 16 ulps of t0 */
-    double hh = *h != 0 && isfinite(*h) ? fabs(*h) : fmax(fabs(span) * 1e-3, 16 * (nextafter(fabs(t0), INFINITY) - fabs(t0)));
+    double hh = *h != 0 && isfinite(*h) ? fabs(*h) : fmax(fabs(span) * 1e-3, 16 * (nextafter(fabs(t0), (double)INFINITY) - fabs(t0)));
     if (c->hmax > 0 && hh > c->hmax) hh = c->hmax;
     if (!isfinite(span)) return -1; /* a NaN or infinite t0 or t1 */
 #if defined(MK_MUTATE) && MK_MUTATE == 1148
@@ -84,7 +84,7 @@ static inline int mk_dopri(mk_odefn f, void *ctx, int n, double t0, double *y, d
     double *k1 = work, *k2 = k1 + n, *k3 = k2 + n, *k4 = k3 + n, *k5 = k4 + n, *k6 = k5 + n, *k7 = k6 + n, *z = k7 + n, *yn = z + n;
     f(t, y, k1, ctx), c->evals++;
     long cap = c->maxsteps > 0 ? c->maxsteps : 10000000, used = 0;
-    double hrej = INFINITY; /* the step just rejected */
+    double hrej = (double)INFINITY; /* the step just rejected */
     while (dir * (t1 - t) > 0) {
         if (used >= cap) { /* compare, then count: used never passes cap */ *h = dir * hh; return -1; }
         used++;
@@ -126,7 +126,7 @@ static inline int mk_dopri(mk_odefn f, void *ctx, int n, double t0, double *y, d
         hh = hs * fmin(5, fmax(0.2, 0.9 * pow(err + 1e-300, -0.2)));
         if (c->hmax > 0 && hh > c->hmax) hh = c->hmax;
         if (err > 1) { c->rejected++, hrej = hs; continue; }
-        c->accepted++, hrej = INFINITY;
+        c->accepted++, hrej = (double)INFINITY;
         t = dir * (t1 - t - s) <= 0 ? t1 : t + s;
         memcpy(y, yn, sizeof *y * (size_t)n);
         memcpy(k1, k7, sizeof *k1 * (size_t)n); /* first same as last */
@@ -201,12 +201,12 @@ static inline int mk_ode23s(mk_odefn f, mk_odejac jac, void *ctx, int n, double 
     double *J = mem, *W = J + nn, *F0 = W + nn, *F1 = F0 + n, *F2 = F1 + n, *T = F2 + n, *k1 = T + n, *k2 = k1 + n, *k3 = k2 + n;
     double *yn = k3 + n, *z = yn + n, *tmp = z + n, *ys = tmp + n;
     /* the first guess as mk_dopri's */
-    double t = t0, span = t1 - t0, hh = *h > 0 && isfinite(*h) ? *h : fmax(span * 1e-6, 16 * (nextafter(fabs(t0), INFINITY) - fabs(t0)));
+    double t = t0, span = t1 - t0, hh = *h > 0 && isfinite(*h) ? *h : fmax(span * 1e-6, 16 * (nextafter(fabs(t0), (double)INFINITY) - fabs(t0)));
     int ret = 0, needj = 1;
     if (span <= 0) { free(mem), free(piv); return 0; }
     f(t, y, F0, ctx), c->evals++;
     long cap = c->maxsteps > 0 ? c->maxsteps : 10000000, used = 0;
-    double hrej = INFINITY; /* as mk_dopri's */
+    double hrej = (double)INFINITY; /* as mk_dopri's */
     while (t < t1) {
         if (used >= cap) { ret = -1; break; }
         used++;
@@ -265,7 +265,7 @@ static inline int mk_ode23s(mk_odefn f, mk_odejac jac, void *ctx, int n, double 
             hh = hs * fmax(0.1, 0.8 * pow(err, -1.0 / 3));
             continue;
         }
-        c->accepted++, hrej = INFINITY;
+        c->accepted++, hrej = (double)INFINITY;
         t = t1 - t - hs <= 0 ? t1 : t + hs;
         memcpy(y, yn, sizeof *y * (size_t)n), memcpy(F0, F2, sizeof *F0 * (size_t)n);
         hh = hs * fmin(5, 0.8 * pow(fmax(err, 1e-10), -1.0 / 3));

@@ -15,6 +15,8 @@
 #define MK_GEOM_H
 #include "mk_hull2.h"
 #include "mk_par.h"
+#include <fenv.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,6 +116,431 @@ static inline double mk_closest_pt_tri(const double *p, const double *a, const d
     }
     return d;
 }
+
+/* In this bounded window, Dekker's split gives the exact product residual
+   without an extended-precision library fma. The caller checks finite range,
+   exact endpoint differences and round-to-nearest before entering it. */
+#if FLT_RADIX == 2 && DBL_MANT_DIG == 53 && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP >= 16384
+#define MK_SEG_LOCAL_ 1
+static inline long double mk_seg_product_tail_(long double a, long double b, long double p)
+{
+    const long double split = 0x1.00000001p32L;
+    long double ca = split * a, cb = split * b;
+    long double ah = ca - (ca - a), al = a - ah, bh = cb - (cb - b), bl = b - bh;
+    return al * bl - (((p - ah * bh) - al * bh) - ah * bl);
+}
+#else
+#define MK_SEG_LOCAL_ 0
+#endif
+/* Difference of products for an almost parallel pair. Kahan's two residuals recover the
+   cancellation between rounded products; the wider exponent holds fourth powers of binary64. */
+static inline long double mk_seg_det_core_(long double a, long double b, long double c, long double d, int local)
+{
+    (void)local;
+    long double ab = a * b, cd = c * d, det = ab - cd;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2673) /* planted fault 2673: rounded products cancel */
+    if (cd != 0 && fabsl(det) < 0.25L * fabsl(cd)) {
+#if MK_SEG_LOCAL_
+        /* ab - cd is exact here by Sterbenz's lemma. */
+        if (local) return (det + mk_seg_product_tail_(a, b, ab)) - mk_seg_product_tail_(c, d, cd);
+#endif
+        return fmal(a, b, -cd) + fmal(-c, d, cd);
+    }
+#endif
+    return det;
+}
+static inline long double mk_seg_det_(long double a, long double b, long double c, long double d)
+{
+    return mk_seg_det_core_(a, b, c, d, 0);
+}
+/* Exact endpoint difference as its leading part and, only when needed, its lost tail.
+   A short offset beside a long segment can disappear even in a wide floating type. */
+static inline const long double *mk_seg_sub_(const long double *a, const long double *b, long double *hi, long double *lo)
+{
+    int tail = 0;
+    for (int k = 0; k < 3; ++k) {
+        hi[k] = a[k] - b[k];
+        lo[k] = fabsl(a[k]) >= fabsl(b[k]) ? (a[k] - hi[k]) - b[k] : a[k] - (b[k] + hi[k]);
+        if (lo[k] != 0) tail = 1;
+    }
+    return tail ? lo : NULL;
+}
+static inline void mk_seg_cross_(const long double *a, const long double *at,
+                                 const long double *b, const long double *bt, long double *c)
+{
+    for (int i = 0; i < 3; ++i) {
+        int j = (i + 1) % 3, k = (i + 2) % 3;
+        c[i] = mk_seg_det_(a[j], b[k], a[k], b[j]);
+        if (at) c[i] += mk_seg_det_(at[j], b[k], at[k], b[j]);
+        if (bt) c[i] += mk_seg_det_(a[j], bt[k], a[k], bt[j]);
+        if (at && bt) c[i] += mk_seg_det_(at[j], bt[k], at[k], bt[j]);
+    }
+}
+static inline long double mk_seg_dot_core_(const long double *a, const long double *b, int local)
+{
+    (void)local;
+    long double x = a[0] * b[0], y = a[1] * b[1], z = a[2] * b[2];
+    long double xy = x + y, sum = xy + z;
+    if (fabsl(sum) < 0.25L * (fabsl(x) + fabsl(y) + fabsl(z))) {
+        long double e = fabsl(x) >= fabsl(y) ? (x - xy) + y : (y - xy) + x;
+        e += fabsl(xy) >= fabsl(z) ? (xy - sum) + z : (z - sum) + xy;
+#if MK_SEG_LOCAL_
+        if (local) {
+            sum += e + mk_seg_product_tail_(a[0], b[0], x) + mk_seg_product_tail_(a[1], b[1], y) +
+                   mk_seg_product_tail_(a[2], b[2], z);
+            return sum;
+        }
+#endif
+        sum += e + fmal(a[0], b[0], -x) + fmal(a[1], b[1], -y) + fmal(a[2], b[2], -z);
+    }
+    return sum;
+}
+static inline long double mk_seg_dot_(const long double *a, const long double *b)
+{
+    return mk_seg_dot_core_(a, b, 0);
+}
+/* f is the fraction measured from the nearer endpoint (end = 0 or 1). Near the far
+   endpoint, taking its own numerator preserves a tiny 1-s or 1-t that subtraction loses. */
+typedef struct { long double f; int end; } mk_seg_par_;
+static inline mk_seg_par_ mk_seg_project_(const long double x[3], const long double a[3], const long double b[3],
+                                          const long double *dir, const long double *tail, const long double *normal, int sign, long double den)
+{
+    mk_seg_par_ p = {0, 0};
+    if (den == 0) return p;
+    for (int end = 0; end < 2; ++end) {
+        long double w[3], lo[3], n[3];
+        const long double *wt = mk_seg_sub_(end ? b : x, end ? x : a, w, lo);
+        long double num;
+        if (normal) {
+            mk_seg_cross_(w, wt, dir, tail, n);
+            num = sign * mk_seg_dot_(n, normal);
+        } else {
+            num = mk_seg_dot_(w, dir);
+            if (wt) num += mk_seg_dot_(wt, dir);
+            if (tail) num += mk_seg_dot_(w, tail);
+        }
+        if (end || num <= 0.5L * den) {
+            p.end = end;
+#if defined(MK_MUTATE) && MK_MUTATE == 2672
+            p.f = fabsl(num / den); /* planted fault 2672: reflect points outside an endpoint */
+#else
+            p.f = fminl(1, fmaxl(0, num / den));
+#endif
+            break;
+        }
+    }
+    return p;
+}
+/* If both rounded interpolation sums erase the same coordinate, take one residual
+   step on the two lines. Keeping the tails of Q-P captures sub-ulp changes of s,t
+   that can move the witnesses by a representable amount on very long segments. */
+static inline void mk_seg_refine_(const long double *a, const long double *c,
+                                  const long double *u, const long double *ut, const long double *v, const long double *vt,
+                                  long double s, long double t, const long double *n, long double nn, long double *ds, long double *dt)
+{
+    long double w[3], wl[3], r[3], cr[3], weights[3] = {1, t, -s};
+    const long double *wt = mk_seg_sub_(c, a, w, wl);
+    for (int k = 0; k < 3; ++k) {
+        long double hi[3] = {w[k], v[k], u[k]};
+        r[k] = mk_seg_dot_(hi, weights);
+        if (wt || vt || ut) {
+            long double lo[3] = {wt ? wt[k] : 0, vt ? vt[k] : 0, ut ? ut[k] : 0};
+            r[k] += mk_seg_dot_(lo, weights);
+        }
+    }
+    mk_seg_cross_(r, NULL, v, vt, cr);
+    *ds = mk_seg_dot_(cr, n) / nn;
+    mk_seg_cross_(r, NULL, u, ut, cr);
+    *dt = mk_seg_dot_(cr, n) / nn;
+}
+/* Complete calculation, including residuals of endpoint differences and witness coordinates. */
+static inline double mk_closest_seg_seg_ref_(const double *a, const double *b, const double *c, const double *d,
+                                        double *s, double *t, double *p, double *q)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 2662
+    if (!a || !b || !c || !d) return 0; /* planted fault 2662: accept a missing endpoint */
+#else
+    if (!a || !b || !c || !d) return (double)NAN;
+#endif
+    const double *in[4] = {a, b, c, d};
+    long double x[4][3], u[3], v[3], w[3], n[3], gap[3];
+    int shift = 0;
+    for (int j = 0; j < 4; ++j) for (int k = 0; k < 3; ++k) {
+        if (!isfinite(in[j][k])) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2663
+            return 0; /* planted fault 2663: a nonfinite point has zero distance */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2664
+            if (s) *s = 0; /* planted fault 2664: write on refusal */
+#endif
+            return (double)NAN;
+        }
+        x[j][k] = (long double)in[j][k];
+    }
+#if LDBL_MAX_EXP < 8 * (DBL_MAX_EXP + DBL_MANT_DIG + 2)
+    /* Bring the largest coordinate to [1,2). Keep four products of differences and
+       cancellation down to double's last coordinate bit within long double's exponent. */
+    int high = DBL_MIN_EXP - DBL_MANT_DIG, low = DBL_MAX_EXP;
+    for (int j = 0; j < 4; ++j) for (int k = 0; k < 3; ++k) if (in[j][k] != 0) {
+        int e = ilogb(in[j][k]);
+        if (e > high) high = e;
+        if (e < low) low = e;
+    }
+    if (high - low > -LDBL_MIN_EXP / 4 - 2 * DBL_MANT_DIG - 8) return (double)NAN;
+    shift = high;
+    for (int j = 0; j < 4; ++j) for (int k = 0; k < 3; ++k) x[j][k] = scalbnl(x[j][k], -shift);
+#endif
+    long double ul[3], vl[3], wl[3];
+    const long double *ut = mk_seg_sub_(x[1], x[0], u, ul);
+    const long double *vt = mk_seg_sub_(x[3], x[2], v, vl);
+    const long double *wt = mk_seg_sub_(x[2], x[0], w, wl);
+    mk_seg_cross_(u, ut, v, vt, n);
+    long double nn = mk_seg_dot_(n, n), uu = mk_seg_dot_(u, u), vv = mk_seg_dot_(v, v);
+#if defined(MK_MUTATE) && MK_MUTATE == 2674
+    if (nn > (long double)DBL_MAX) nn = 0; /* planted fault 2674: discard a determinant beyond double range */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2681
+    if (nn < 1e-30L) nn = 0; /* planted fault 2681: a fixed parallel threshold */
+#endif
+    mk_seg_par_ sp = {0, 0}, tp = {0, 0};
+    if (nn > 0) {
+        sp = mk_seg_project_(x[2], x[0], x[1], v, vt, n, 1, nn);
+#if defined(MK_MUTATE) && MK_MUTATE == 2665
+        sp.end = !sp.end; /* planted fault 2665: reverse the first line parameter */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2667
+        sp.f = 0; /* planted fault 2667: endpoints only on the first line */
+#endif
+    }
+    if (sp.f > 0) {
+        tp = mk_seg_project_(x[0], x[2], x[3], u, ut, n, -1, nn);
+#if defined(MK_MUTATE) && MK_MUTATE == 2666
+        tp.end = !tp.end; /* planted fault 2666: reverse the second line parameter */
+#endif
+    } else {
+        tp = mk_seg_project_(x[sp.end], x[2], x[3], v, vt, NULL, 1, vv);
+#if defined(MK_MUTATE) && MK_MUTATE == 2671
+        if (uu == 0) tp.f = 0; /* planted fault 2671: snap a point projection to an endpoint */
+#endif
+    }
+    if (tp.f == 0) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2668
+        (void)uu; /* planted fault 2668: keep the line parameter after clamping t */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2669
+        sp = mk_seg_project_(x[3 - tp.end], x[0], x[1], u, ut, NULL, 1, uu); /* the other endpoint */
+#else
+        sp = mk_seg_project_(x[2 + tp.end], x[0], x[1], u, ut, NULL, 1, uu);
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2670
+        if (vv == 0) sp.f = 0; /* planted fault 2670: drop projection when cd is a point */
+#endif
+    }
+    /* Work with the perpendicular connector before rounding either point. A large common
+       translation may give the same rounded points even when the true distance is positive. */
+    if (sp.f > 0 && tp.f > 0) {
+        long double h = (mk_seg_dot_(w, n) + (wt ? mk_seg_dot_(wt, n) : 0)) / nn;
+        for (int k = 0; k < 3; ++k) gap[k] = h * n[k];
+    } else if (sp.f > 0 || tp.f > 0) {
+        const long double *dir = sp.f > 0 ? u : v;
+        long double len2 = sp.f > 0 ? uu : vv, h[3];
+        const long double *tail = sp.f > 0 ? ut : vt;
+        wt = mk_seg_sub_(x[2 + tp.end], x[sp.end], w, wl);
+        mk_seg_cross_(dir, tail, w, wt, h);
+        mk_seg_cross_(h, NULL, dir, tail, gap);
+        for (int k = 0; k < 3; ++k) gap[k] /= len2;
+    } else {
+        for (int k = 0; k < 3; ++k) gap[k] = x[2 + tp.end][k] - x[sp.end][k];
+    }
+    double pp[3], qq[3];
+    int need_points = p || q;
+#if defined(MK_MUTATE) && MK_MUTATE == 2677
+    need_points = 1;
+#endif
+    if (need_points) for (int k = 0; k < 3; ++k) {
+        long double ap = x[sp.end][k], aq = x[2 + tp.end][k];
+        long double dp = (sp.end ? -sp.f : sp.f) * u[k], dq = (tp.end ? -tp.f : tp.f) * v[k];
+        long double pk = ap + dp, qk = aq + dq;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 2680) /* planted fault 2680: lose the crossing in endpoint cancellation */
+        long double ep = dp == 0 ? 0 : fabsl(ap) + fabsl(dp), eq = dq == 0 ? 0 : fabsl(aq) + fabsl(dq);
+        if (sp.f > 0 && tp.f > 0 && ep > 0 && eq > 0 &&
+            fabsl(pk) < 0x1p-10L * ep && fabsl(qk) < 0x1p-10L * eq) {
+            long double ds, dt, fs = sp.end ? -sp.f : sp.f, ft = tp.end ? -tp.f : tp.f;
+            mk_seg_refine_(x[sp.end], x[2 + tp.end], u, ut, v, vt, fs, ft, n, nn, &ds, &dt);
+            pk = fmal(fs, u[k], ap) + (ut ? fs * ut[k] : 0) + ds * u[k];
+            qk = fmal(ft, v[k], aq) + (vt ? ft * vt[k] : 0) + dt * v[k];
+        } else if (ep > eq + fabsl(qk) + fabsl(gap[k])) pk = qk - gap[k];
+        else if (eq > ep + fabsl(pk) + fabsl(gap[k])) qk = pk + gap[k];
+#endif
+        /* Keep the rounded witnesses on the coordinate intervals, including at DBL_MAX. */
+        pk = fminl(fmaxl(x[0][k], x[1][k]), fmaxl(fminl(x[0][k], x[1][k]), pk));
+        qk = fminl(fmaxl(x[2][k], x[3][k]), fmaxl(fminl(x[2][k], x[3][k]), qk));
+        pp[k] = (double)scalbnl(pk, shift);
+        qq[k] = (double)scalbnl(qk, shift);
+    }
+    if (s) *s = (double)(sp.end ? 1 - sp.f : sp.f);
+    if (t) *t = (double)(tp.end ? 1 - tp.f : tp.f);
+#if defined(MK_MUTATE) && MK_MUTATE == 2675
+    if (s) *s = (double)sp.f; /* planted fault 2675: return distance from the wrong endpoint */
+#endif
+    if (p) memcpy(p, pp, sizeof pp);
+    if (q) memcpy(q, qq, sizeof qq);
+#if defined(MK_MUTATE) && MK_MUTATE == 2676
+    if (q) q[2] = pp[2]; /* planted fault 2676: copy the other point's z */
+#endif
+    long double d2 = scalbnl(mk_seg_dot_(gap, gap), 2 * shift);
+#if defined(MK_MUTATE) && MK_MUTATE == 2677
+    d2 = 0; /* planted fault 2677: use the independently rounded output points */
+    for (int k = 0; k < 3; ++k) { long double e = (long double)pp[k] - (long double)qq[k]; d2 += e * e; }
+#elif defined(MK_MUTATE) && MK_MUTATE == 2678
+    d2 = sqrtl(d2); /* planted fault 2678: length in place of squared length */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2679
+    if (d2 > (long double)DBL_MAX) return DBL_MAX; /* planted fault 2679: finite overflow */
+#endif
+    return d2 > (long double)DBL_MAX ? (double)INFINITY : (double)d2;
+}
+
+/* Strictly classify a projected numerator as below the segment, in its
+   first or second half, or above it. Leave ambiguous signs and ties to the
+   complete solver, including its rule for overlapping segments. */
+static inline int mk_seg_region_(double n, double den, double err)
+{
+    if (n < -err) return 0;
+    if (n > den + err) return 3;
+    if (n > err && n < 0.5 * den - err) return 1;
+    if (n > 0.5 * den + err && n < den - err) return 2;
+    return -1;
+}
+
+static inline void mk_seg_diff3_(const double *a, const double *b, long double *w)
+{
+    for (int k = 0; k < 3; ++k) w[k] = (long double)a[k] - (long double)b[k];
+}
+
+static inline void mk_seg_cross3_(const long double *u, const long double *v, long double *w)
+{
+    w[0] = mk_seg_det_core_(u[1], v[2], u[2], v[1], 1);
+    w[1] = mk_seg_det_core_(u[2], v[0], u[0], v[2], 1);
+    w[2] = mk_seg_det_core_(u[0], v[1], u[1], v[0], 1);
+}
+
+/* Closest points p on ab and q on cd, parameters s and t in [0,1], squared distance.
+   The four outputs are independently optional. Use distinct storage for the outputs.
+   A point segment has parameter zero; parallel overlaps use the first feasible s.
+   A null endpoint or nonfinite coordinate returns NaN without writing outputs. On targets
+   with narrow long double exponents, input exponents spanning more than the limit below
+   are also refused. A squared distance above DBL_MAX returns +infinity; it may round to
+   zero below the subnormal range. Points and parameters are rounded independently.
+   Ericson, Real-Time Collision Detection (2005), sec. 5.1.9, pp. 148–151. Minimize
+   |a + s u - c - t v|² on the unit square: inside it the connector is parallel to
+   n = u x v. Thus s = ((c-a) x v).n / |n|²; t follows by exchanging the lines.
+   Clamping onto an edge leaves the projection of the fixed endpoint on the other line. */
+static inline double mk_closest_seg_seg(const double *a, const double *b, const double *c, const double *d,
+                                        double *s, double *t, double *p, double *q)
+{
+    if (p || q || !a || !b || !c || !d || fegetround() != FE_TONEAREST) goto reference;
+    const double *in[4] = {a, b, c, d};
+    double u[3], v[3], r[3];
+    for (int k = 0; k < 3; ++k) {
+        double lo = 0x1p201, hi = 0;
+        for (int j = 0; j < 4; ++j) {
+            double x = fabs(in[j][k]);
+            if (!isfinite(x)) goto reference;
+            if (x > hi) hi = x;
+            if (x > 0 && x < lo) lo = x;
+        }
+        /* A ten-exponent span needs at most 64 bits for a difference, including
+           opposite signs. The absolute window keeps intermediate products normal. */
+#if MK_SEG_LOCAL_
+        if (lo < 0x1p-200 || hi >= 0x1p201 || hi > 1024 * lo) goto reference;
+#else
+        /* A corner has no projected parameter. Keep its coordinates in a window
+           accepted by the reference even on binary64 long double. */
+        if (lo < 0x1p-8 || hi >= 0x1p9) goto reference;
+#endif
+        u[k] = b[k] - a[k];
+        v[k] = d[k] - c[k];
+        r[k] = a[k] - c[k];
+    }
+#define MK_SEG_SUM3_(a,b) ((a)[0]*(b)[0] + (a)[1]*(b)[1] + (a)[2]*(b)[2])
+    double uu = MK_SEG_SUM3_(u,u), vv = MK_SEG_SUM3_(v,v), uv = MK_SEG_SUM3_(u,v);
+    double ur = MK_SEG_SUM3_(u,r), vr = MK_SEG_SUM3_(v,r), rr = MK_SEG_SUM3_(r,r);
+    double scale = uu + vv + rr;
+    if (!(scale > 0x1p-180 && scale < 0x1p180)) goto reference;
+    double err = 64 * DBL_EPSILON * scale, err4 = 4 * err * scale;
+    double den = uu * vv - uv * uv;
+    if (!(den > err4)) goto reference;
+
+    /* The signs are those of the reference cross-product equations expanded in
+       dots. Each dot has magnitude at most scale. err covers a dot and a sum;
+       err4 covers a difference of two products and comparison with den. */
+    int sr = mk_seg_region_(uv * vr - ur * vv, den, err4);
+    if (sr < 0) goto reference;
+    int tr = (sr == 0 || sr == 3) ? mk_seg_region_(sr == 0 ? vr : vr + uv, vv, err)
+                                   : mk_seg_region_(uu * vr - uv * ur, den, err4);
+    if (tr < 0) goto reference;
+    if (tr == 0 || tr == 3) sr = mk_seg_region_(tr == 0 ? -ur : uv - ur, uu, err);
+    if (sr < 0) goto reference;
+
+    int se = sr >= 2, te = tr >= 2, sfree = sr == 1 || sr == 2, tfree = tr == 1 || tr == 2;
+    long double gap[3], sf = 0, tf = 0;
+    double result;
+    mk_seg_diff3_(te ? d : c, se ? b : a, gap);
+#if MK_SEG_LOCAL_
+    if (sfree && tfree) {
+        long double U[3], V[3], n[3], w[3], h[3];
+        mk_seg_diff3_(b, a, U);
+        mk_seg_diff3_(d, c, V);
+        mk_seg_cross3_(U, V, n);
+        long double nn = MK_SEG_SUM3_(n,n);
+        if (s) {
+            mk_seg_diff3_(se ? b : c, se ? c : a, w);
+            mk_seg_cross3_(w, V, h);
+            sf = mk_seg_dot_core_(h, n, 1) / nn;
+        }
+        if (t) {
+            mk_seg_diff3_(te ? d : a, te ? a : c, w);
+            mk_seg_cross3_(w, U, h);
+            tf = -mk_seg_dot_core_(h, n, 1) / nn;
+        }
+        mk_seg_diff3_(c, a, w);
+        long double z = mk_seg_dot_core_(w, n, 1) / nn;
+        for (int k = 0; k < 3; ++k) gap[k] = z * n[k];
+    } else if (sfree || tfree) {
+        long double dir[3], w[3], h[3];
+        int forward = sfree ? !se : te;
+        mk_seg_diff3_(sfree ? b : d, sfree ? a : c, dir);
+        for (int k = 0; k < 3; ++k) w[k] = forward ? gap[k] : -gap[k];
+        long double n2 = MK_SEG_SUM3_(dir,dir), proj = mk_seg_dot_core_(w, dir, 1), f = proj / n2;
+        if (sfree) sf = f;
+        else tf = f;
+        /* |w|² - proj*f and the reference double cross give the same exact
+           squared distance. Bound their combined absolute rounding error before
+           accepting a binary64 result. Otherwise evaluate the original expression. */
+        long double w2 = MK_SEG_SUM3_(w,w), ds = w2 - proj * f, bound = 64 * LDBL_EPSILON * w2;
+        double low = (double)(ds - bound), high = (double)(ds + bound);
+        if (low == high) {
+            result = low;
+            goto outputs;
+        }
+        mk_seg_cross3_(dir, gap, h);
+        mk_seg_cross3_(h, dir, gap);
+        for (int k = 0; k < 3; ++k) gap[k] /= n2;
+    }
+#else
+    if (sfree || tfree) goto reference;
+#endif
+    result = (double)MK_SEG_SUM3_(gap,gap);
+#undef MK_SEG_SUM3_
+#if MK_SEG_LOCAL_
+outputs:
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2830
+    result = 0; /* planted fault 2830: report contact on a separated fast-path pair */
+#endif
+    if (s) *s = (double)(se ? 1 - sf : sf);
+    if (t) *t = (double)(te ? 1 - tf : tf);
+    return result;
+reference:
+    return mk_closest_seg_seg_ref_(a, b, c, d, s, t, p, q);
+}
+#undef MK_SEG_LOCAL_
 
 /* A ray o + t d prepared for the watertight test: the axis of the largest direction component becomes z, then a shear.
    d need not be unit length. A zero d gives NaN shears, and then first-hit, any-hit and hit-count queries find
@@ -330,6 +757,100 @@ static inline int mk_bvh_build(mk_bvh *B, const double *V, const int *T, int nt)
    node is deeper than 200 + 28 for nt < 2^30: the stack never fills, and its guard never drops a child. */
 #define MK_BVH_STACK 256
 static inline const double *mk_bvh_v_(const mk_bvh *B, int t, int j) { return B->V + 3 * (size_t)B->T[3 * (size_t)t + j]; }
+
+/* Updates every box after V moves in place. The tree must come from mk_bvh_build; T and all indices stay unchanged.
+   The box of a leaf is the union of its triangles; an inner box is the union of its children. Children were allocated
+   after their parent, so one reverse pass suffices. O(nt + nnode) time, O(1) space, no allocation. Returns 0 also
+   for a successfully built empty mesh. Returns -1 before writing any box for a null or unbuilt tree, missing storage
+   or a nonfinite coordinate used by a triangle. Repair or restore V before querying after such a refusal.
+   Readers may share the finished tree; refit requires exclusive access while its bounds change. */
+static inline int mk_bvh_refit(mk_bvh *B)
+{
+    if (!B || !B->node || !B->tri || B->nt < 0 || B->nnode <= 0) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2682
+        if (!B) return 0; /* a null handle treated as an empty mesh */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2683
+        if (B && !B->nt) return 0; /* a freed tree treated as built */
+#endif
+        return -1;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 2684
+    if (!B->nt) return -1;
+#else
+    if (!B->nt) return 0;
+#endif
+    if (!B->V || !B->T) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2685
+        return 0; /* missing mesh storage treated as unchanged geometry */
+#else
+        return -1;
+#endif
+    }
+    /* Check all coordinates before modifying the first leaf. fmin and fmax alone could hide a NaN. */
+    for (int t = 0; t < B->nt; t++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2688
+        if (t == B->nt - 1) break;
+#endif
+        for (int j = 0; j < 3; j++) {
+            const double *v = mk_bvh_v_(B, t, j);
+            for (int a = 0; a < 3; a++) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2686
+                if (isnan(v[a])) continue;
+#elif defined(MK_MUTATE) && MK_MUTATE == 2687
+                if (isinf(v[a])) continue;
+#elif defined(MK_MUTATE) && MK_MUTATE == 2689
+                if (a == 2) continue;
+#endif
+                if (!isfinite(v[a])) {
+#if defined(MK_MUTATE) && MK_MUTATE == 2690
+                    mk_aabb_empty(&B->node[0].box); /* discard the last valid root on refusal */
+#endif
+                    return -1;
+                }
+            }
+        }
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 2691
+    for (int n = 0; n < B->nnode; n++) { /* parents see stale children */
+#else
+    for (int n = B->nnode - 1; n >= 0; n--) {
+#endif
+        mk_bvh_node *nd = &B->node[n];
+#if defined(MK_MUTATE) && MK_MUTATE == 2692
+        if (n == 0) continue;
+#endif
+        if (nd->count) {
+#if !defined(MK_MUTATE) || MK_MUTATE != 2693
+            mk_aabb_empty(&nd->box); /* a moving leaf can shrink */
+#endif
+            for (int i = nd->first; i < nd->first + nd->count; i++) {
+                mk_aabb tb;
+#if defined(MK_MUTATE) && MK_MUTATE == 2694
+                if (nd->count > 1 && i == nd->first + nd->count - 1) continue;
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2695
+                mk_tri_box_(B->V, B->T, i, &tb); /* omit the permutation */
+#elif defined(MK_MUTATE) && MK_MUTATE == 2698
+                mk_aabb_empty(&tb);
+                for (int j = 0; j < 2; j++) mk_aabb_add(&tb, mk_bvh_v_(B, B->tri[i], j));
+#else
+                mk_tri_box_(B->V, B->T, B->tri[i], &tb);
+#endif
+                mk_aabb_join(&nd->box, &tb);
+            }
+        } else {
+#if defined(MK_MUTATE) && MK_MUTATE == 2697
+            nd->box = B->node[nd->first + 1].box; /* omit the first child */
+#else
+            nd->box = B->node[nd->first].box;
+#endif
+#if !defined(MK_MUTATE) || MK_MUTATE != 2696
+            mk_aabb_join(&nd->box, &B->node[nd->first + 1].box);
+#endif
+        }
+    }
+    return 0;
+}
 
 /* The nearest hit of the ray o + t d with t in (tmin, tmax): returns its triangle, or -1 if none, with *t and bary (may
    be NULL) */

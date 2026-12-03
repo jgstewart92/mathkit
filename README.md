@@ -5,30 +5,34 @@ eigenproblem, the SVD), complex dense linear algebra (LU, Cholesky and least squ
 eigenvectors of a nonsymmetric matrix, Hermitian eigenpairs, complex singular values), banded Cholesky, reproducible
 double-precision matrix products from exact 8-bit integer products (Ozaki scheme II), sparse Krylov solvers,
 incomplete LU and multigrid, FFTs, cosine and sine transforms and spectral analysis, digital filters (biquads and their
-designs, A-weighting, FIR design, fractional delay, allpass), Poisson's equation on grids, quadrature (with symmetric
-rules on the hexahedron), ODE steppers and a variable-step, variable-order BDF integrator with error control for stiff
+designs, A-weighting, FIR design, fractional delay, allpass), speech onset detection, Poisson's equation on grids,
+quadrature (with symmetric rules on the hexahedron), sparse spatial modes, reaction–diffusion stability, mesh diffusion
+and split time steps, ODE steppers and a variable-step, variable-order BDF integrator with error control for stiff
 problems, optimizers (inside a box of bounds too) and finite-difference Jacobians, one-dimensional roots (with brackets
 by doubling or by scanning a grid) and minima, distribution functions (log Gamma, the incomplete gamma, normal,
 chi-square and Student's t), statistics (quantiles, the median absolute deviation, correlation, regression,
 histograms, stratified permutation tests), interpolation, random numbers and variates (exponential, gamma, beta,
 Dirichlet, Poisson, binomial), quasi-random points (Sobol's sequence, scrambled or not, and Halton's radical inverse),
-rate laws in temperature, distance transforms of grids, smoothing of sampled signals (Savitzky-Golay filters and their
-derivatives, a running median, a Gaussian), double-double arithmetic and sums, the reduction tree and single-precision
-rules GPU forms are checked against, triangle-mesh geometry (BVH queries, a fast winding number for inside tests on
-open, broken or overlapping meshes, signed distance grids, surface nets and marching tetrahedra at exact or snapped
-crossings, a triangle order for the vertex cache, plane cuts into closed pieces, with holes and islands in a section,
+rate laws in temperature, standard gravity and the WGS 84 normal gravity field, distance transforms of grids, smoothing
+of sampled signals (Savitzky-Golay filters and their derivatives, a running median, a Gaussian), double-double
+arithmetic and sums, the reduction tree and single-precision rules GPU forms are checked against, triangle-mesh
+geometry (BVH queries, a fast winding number for inside tests on open, broken or overlapping meshes, signed distance
+grids, surface nets and marching tetrahedra at exact or snapped crossings, a triangle order for the vertex cache, plane
+cuts into closed pieces, with holes and islands in a section,
 levels of detail as triangle clusters with a two-sided error bound, in a checked file format), shortest paths and
 geodesic distances over meshes (Dijkstra, fast marching), shortest paths for a walker on an occupancy grid (A*, a
 clearance margin, waypoints by line of sight), rigid and similarity registration of point sets (Horn's quaternion fit,
 ICP), the convex hull of points in the plane on an exact orientation test, exact operations on integer polygons in
 the plane (Booleans with rational crossings, offsets, constrained Delaunay triangulation with holes), and
 electromagnetic fields and circuits: graded grids, FDTD on a Yee grid (absorbing layers, line ports, dispersive media,
-surface impedance), near-to-far-field transforms, the method of moments on conductors in free space and in a shielded
-layered box, the Mie series of a conducting sphere, multiport network matrices and Touchstone files,
-transmission-line formulas, and rational fitting of frequency responses (vector fitting) with passivity checks.
+surface impedance; the grid built from a scene of shapes and refined until the scattering matrix settles),
+near-to-far-field transforms, the method of moments on conductors in free space and in a shielded layered box, the Mie
+series of a conducting sphere, the near magnetic fields and inductances of thin wires (beside conducting meshes, a
+plane or layered ground), multiport network matrices and Touchstone files, transmission-line formulas, and rational
+fitting of frequency responses (vector fitting) with passivity checks.
 
 It needs only libc and libm. Built with `-fopenmp`, its hot loops run on OpenMP threads; without it they run serially
-and give the same results. This is version 1.24.0 (`MK_VERSION` in `include/mk_version.h`).
+and give the same results. This is version 1.31.0 (`MK_VERSION` in `include/mk_version.h`).
 
 ## Using it
 
@@ -97,6 +101,19 @@ mk_path_free(&p);
 mk_path_map_free(&map);
 ```
 
+```c
+#include "mk_grav.h"
+
+/* MK_G0 is standard gravity, 9.80665 m/s^2 exactly, for units defined by it (kgf, lbf); a place's gravity: */
+double g = mk_grav_normal(45.0, 100.0); /* geodetic latitude in degrees, height above the WGS 84 ellipsoid in m */
+                                        /* m/s^2 along the downward normal: 9.805889 (9.806198 at 0 m), or NaN */
+double dg = mk_grav_gradient(45.0);     /* its change per metre upward at the surface: -3.0856e-6 s^-2 */
+double gs = mk_grav_surface_fast(lat);  /* at height 0, a quadratic in sin^2 lat: within 6.02e-8 m/s^2 of the field */
+double err;
+double gc = mk_grav_site(45.0, 100.0, 0.0, 200.0, &err); /* one constant for heights 0 to 200 m, and err its */
+                                                           /* largest error at 257 heights: 3.09e-4 m/s^2 here */
+```
+
 - `-std=c23`: the headers are C23; they also compile as C11 and C17 (the tests check C11).
 - `-ffp-contract=off` is required. It stops the compiler from fusing `a * b + c` into one FMA, which changes rounding
   with the target and the optimization level. The kit's results are meant to be reproducible (the same at any thread
@@ -134,7 +151,7 @@ and print the same rows (timings aside; compared with Clang by hand, not by `che
 - each test `test/t_*.c` passes on the real headers: it exits 0 with at least one PASS row and no FAIL row, within
   `LIMIT` seconds (default 120). A SKIP row, one that cannot run on this machine, is printed and counted in
   `skipped`, never as a pass;
-- every planted fault but two is caught. The headers hold 1263 test-only faults, each under `MK_MUTATE == N`.
+- every planted fault but two is caught. The headers hold 1640 test-only faults, each under `MK_MUTATE == N`.
   check.sh builds the fault's test with `-DMK_MUTATE=N`, and the test must print a FAIL row; a timeout, a crash or a
   bare nonzero exit is not a catch (the rules are in `test/judge.sh`). Never define `MK_MUTATE` outside the tests;
 - `t_par`, built with `-fopenmp`, gives the same bytes at 1, 2 and 12 threads, and its result hashes (BITS lines) equal
@@ -322,6 +339,8 @@ smoothing filters guarantee:
 | mk_sobol.h | quasi-random points: Sobol's sequence in up to 1111 dimensions (Joe and Kuo's direction numbers; more from a caller's rows of their file), stepped in Gray-code order or taken by index, the same bits on every machine; a random linear scramble with a digital shift; Halton's radical inverse | mk_sobol_init, mk_sobol_scramble, mk_sobol_next, mk_sobol_seek, mk_sobol_point, mk_sobol_free, mk_radinv, MK_SOBOL_DIMS |
 | mk_interp.h | 1-D PCHIP, natural cubic spline, linear | mk_pchip_eval, mk_spline_slopes, mk_hermite_eval |
 | mk_linalg.h | small dense matrices; a tridiagonal solve, also factored once for several right-hand sides | mk_lu, mk_chol, mk_lstsq, mk_sym_jacobi, mk_tridiag, mk_tridiag_lu, mk_tridiag_lu_solve, mk_solve3 |
+| mk_speig.h | smallest modes of a symmetric sparse pencil with positive definite mass, using blocked LOBPCG | mk_speig, mk_speig_start |
+| mk_turing.h | linear reaction–diffusion growth against continuous wavenumber or a supplied set of spatial modes | mk_turing_rate, mk_turing_scan, mk_turing_spectrum |
 | mk_symeig.h | the dense symmetric eigenproblem past about 30 unknowns: Householder tridiagonal reduction, implicit QL | mk_sym_eig |
 | mk_svd.h | the thin singular value decomposition of a dense matrix of any shape (Golub-Kahan) | mk_svd |
 | mk_band.h | banded symmetric positive definite systems by Cholesky, whole or partial (the trailing block left as its Schur complement) | mk_band_chol, mk_band_fwd, mk_band_back, mk_band_solve |
@@ -335,9 +354,13 @@ smoothing filters guarantee:
 | mk_spec.h | windows, STFT, Welch spectra, coherence | mk_spec_init, mk_stft_frame, mk_welch, mk_csd, mk_coherence |
 | mk_dsp.h | digital filters: the biquad section (transposed direct form II) and the Audio EQ Cookbook's designs, sections of one or two real poles by the bilinear transform, IEC 61672's A-weighting, the one-pole coefficient and the two-pole rms, a Kaiser-windowed sinc lowpass FIR, a delay line read between samples (four-point Lagrange), the comb allpass; every rate an argument | mk_bq_run, mk_bq_set, mk_bq_lowpass, mk_bq_highpass, mk_bq_bandpass, mk_bq_peak, mk_bq_lowshelf, mk_bq_poles_lp, mk_bq_poles_hp, mk_aweight_init, mk_aweight_run, mk_onepole_a, mk_twopole_rms, mk_fir_lowpass, `mk_delay_*`, `mk_allpass_*` |
 | mk_smooth.h | smoothing of a strided line: Savitzky-Golay filters and derivatives, a running median, a Gaussian; four edge rules | mk_sg_coeffs, mk_sg_plan, mk_sg_apply, mk_median_filter, mk_gauss_plan, mk_gauss_apply, MK_SM_NEAREST, MK_SM_REFLECT, MK_SM_WRAP, MK_SM_INSIDE |
+| mk_onset.h | speech onsets in a stream of frames: a Schmitt trigger on a speech score with minimum speech and silence durations, each onset at the first frame of its speech; a score from frame energy over a tracked noise floor | mk_onset_defaults, mk_onset_init, mk_onset_push, mk_onset_run, mk_onset_floor_defaults, mk_onset_floor_init, mk_onset_floor_score, mk_onset_dbfs |
 | mk_quad.h | quadrature: 1-D, triangle, tetrahedron | mk_gauss_legendre, mk_quad_adapt, mk_tri_rule, mk_tet_rule |
 | mk_hexq.h | quadrature on the hexahedron with fewer points than Gauss products: fully symmetric rules of odd degree 1 to 21, weights positive and points inside (1, 8, 14, 34, 58, 90, 148, 199, 282, 369, 495 points); a rule carried onto a trilinear hexahedron | mk_hex_rule, mk_hex_map, MK_HEXQ_MAXDEG, MK_HEXQ_MAXPTS |
 | mk_jac.h | a vector function's Jacobian by forward or central differences | mk_jac_fwd, mk_jac_cen, mk_jac_defaults |
+| mk_fem.h | triangle and tetrahedral stiffness and mass in CSR, including anisotropic diffusion on a surface | mk_fem_init, mk_fem_assemble, mk_fem_free |
+| mk_sbdf.h | fixed-step semi-implicit BDF of order one or two, with a user-supplied shifted solve | mk_sbdf_work, mk_sbdf_init, mk_sbdf_step |
+| mk_etdrk4.h | fourth-order exponential Runge–Kutta for periodic fields with a Fourier-diagonal linear part | mk_etdrk4_plan, mk_etdrk4_step, mk_etdrk4_free |
 | mk_ode.h | RK4, Dormand-Prince, Verlet, ode23s, BDF | mk_rk4_step, mk_dopri, mk_verlet_step, mk_ode23s, mk_bdf_step |
 | mk_bdf.h | stiff problems: variable-step, variable-order BDF (orders 1 to 5; the NDFs as an option) with error control per component, the Jacobian kept from step to step, runs in pieces that carry on, y between steps from the formula's polynomial | mk_bdf, mk_bdf_defaults, mk_bdf_init, mk_bdf_run, mk_bdf_dense, mk_bdf_reset, mk_bdf_free |
 | mk_opt.h | Nelder-Mead, Levenberg-Marquardt, golden, L-BFGS, CMA-ES | mk_nm, mk_lm, mk_golden, mk_lbfgs, mk_cmaes |
@@ -349,8 +372,11 @@ smoothing filters guarantee:
 | mk_amg.h | smoothed-aggregation algebraic multigrid, a V-cycle preconditioner | mk_amg_build, mk_amg_pc, mk_amg_free, mk_amg_defaults |
 | mk_ilu.h | incomplete LU factorizations, a preconditioner for BiCGSTAB and GMRES: ILU(k) by levels of fill (ILU(0) to the complete LU), ILUT by a dual threshold in each row's own scale; A's order or reverse Cuthill-McKee's; a pivot rule that is IC(0)'s on a symmetric positive-definite matrix whose rows' largest entries are their diagonal entries | mk_ilu_build, mk_ilu_pc, mk_ilu_free, mk_ilu_defaults; MK_ILU_K, MK_ILU_T, MK_ILU_NATURAL, MK_ILU_RCM |
 | mk_geom.h | triangle queries, BVH, winding number | mk_closest_pt_tri, mk_ray_tri, mk_bvh_build, `mk_bvh_*` |
+| mk_geom.h | nearest points on two 3-D segments, their parameters and squared distance | mk_closest_seg_seg |
+| mk_geom.h | refit the triangle tree's bounding boxes after moving its vertices | mk_bvh_refit |
 | mk_wind.h | the generalized winding number of a triangle mesh through mk_geom's tree: second-order expansions of the nodes far from the point, exact solid angles near it, a bound on the error; an inside test that is the exact sum's decision on open, broken or overlapping meshes; batches; a batch of first hits | mk_wind_build, mk_wind_at, mk_wind_inside, mk_wind_many, mk_wind_inside_many, mk_wind_free, mk_bvh_first_hit_many |
-| mk_sdf.h | triangle mesh to a signed distance grid, or a box's inside alone | mk_sdf_mesh, mk_sdf_mesh_box, mk_sdf_vox_box, mk_sdf_sample, mk_sdf_free, mk_sdf_vox_free |
+| mk_sdf.h | triangle mesh to a signed distance grid, or a box's inside alone; trilinear samples of one field or several on a grid's nodes | mk_sdf_mesh, mk_sdf_mesh_box, mk_sdf_vox_box, mk_sdf_sample, mk_sdf_sample_fields, mk_sdf_free, mk_sdf_vox_free |
+| mk_trace.h | streamlines and particles in a velocity given at the nodes of a regular grid, with a mask of the nodes out of the flow: arc-length steps with the reason a line ends, a point carried for a time | mk_trace_line, mk_trace_carry, mk_trace_where |
 | mk_snet.h | surface nets on labels or a field | mk_snet_build, mk_snet_build_iso, mk_snet_faces, mk_snet_split |
 | mk_vpflow.h | volume-preserving flow of a vector potential | mk_vp_ok, mk_vp_vel, mk_vp_advect, mk_vp_jacdet |
 | mk_hhd.h | Helmholtz-Hodge split of 2-D motion | mk_hhd_init, mk_hhd_split, mk_hhd_readout |
@@ -374,6 +400,7 @@ smoothing filters guarantee:
 | mk_poly2_mesh.h | constrained Delaunay triangles of integer or rational contours, with holes and an optional longest edge | mk_poly2_triangulate, mk_poly2_triangulate_q, mk_poly2_mesh_free |
 | mk_geod.h | shortest paths over a mesh: the edge graph of triangles, tetrahedra or an edge list; Dijkstra from one or several sources, with predecessors, the nearest source and a distance limit, and many limited searches on one workspace, each costing only what it reaches; fast marching's geodesic distance over a triangle surface | mk_edge_graph, mk_dijkstra, mk_dijkstra_near, mk_dijkstra_ws_init, mk_dijkstra_ws_free, mk_fastmarch |
 | mk_rate.h | how a rate, a relaxation time or a viscosity follows temperature | mk_rate_q, mk_rate_arrhenius, mk_rate_wlf_log10, mk_rate_walther |
+| mk_grav.h | standard gravity; WGS 84 normal gravity at a geodetic latitude and ellipsoidal height, its surface gradient, a fast surface quadratic and a constant over a band of heights, both made from the field with their measured errors | MK_G0, mk_grav_normal, mk_grav_gradient, mk_grav_surface_fast, mk_grav_site |
 | mk_edt.h | squared Euclidean distance transform of a float grid; labels of the nearest source; signed distance of a mask | mk_edt1_f32, mk_edt3_f32, mk_edt3_label_f32, mk_edt3_signed_f32, MK_EDT_FAR |
 | mk_path.h | least-cost paths for a walker on a 2-D occupancy grid: 8-connected A* (octile heuristic, exact integer costs, a fixed tie rule), a clearance margin from mk_edt's distance, a soft cost near walls, waypoints by line of sight | mk_path_defaults, mk_path_map_init, mk_path_find, mk_path_clearance, mk_path_free, mk_path_map_free; MK_PATH_NONE, MK_PATH_START, MK_PATH_GOAL |
 | mk_rgrid.h | a graded axis for a Cartesian grid: fixed vertices, the edges of thin metal placed by their side, the widest cell set by the shortest wavelength, neighbouring cells within a ratio, each line's reason | mk_rgrid_axis, mk_rgrid_edge_fraction, MK_RGRID_AUTO_EDGE |
@@ -382,9 +409,15 @@ smoothing filters guarantee:
 | mk_fdtd_ade.h | Debye, Lorentz and Drude polarization integrated on the electric edges | mk_fdtd_set_poles |
 | mk_fdtd_sibc.h | a rational surface admittance on conducting faces | mk_fdtd_set_sibc |
 | mk_fdtd_load.h | material and wall loading combined in the electric update a line port sees | included by mk_fdtd_ade.h and mk_fdtd_sibc.h |
+| mk_fdtd_auto.h | automatic graded Yee grid from a material scene, band and phase tolerance, resolved sheet edges, line ports and probes, field ring-down and multiport scattering under refinement | mk_fdtd_auto_build, mk_fdtd_auto_init, mk_fdtd_auto_write_axes, mk_fdtd_auto_field_energy, mk_fdtd_auto_ringdown, mk_fdtd_auto_scatter, mk_fdtd_auto_converge, mk_fdtd_auto_free |
+| mk_fdtd_auto_geom.h | the scene's shapes on the grid: boxes, extruded polygons with holes, closed triangle meshes and thin conducting sheets by priority, a material at a point, the edges a sheet holds, overlaps and open meshes refused | mk_fdtd_auto_geom_init, mk_fdtd_auto_material_at, mk_fdtd_auto_pec_at, mk_fdtd_auto_geom_free |
+| mk_fdtd_auto_grid.h | the axes: cells a wavelength from a phase tolerance, each material's index bound over the band, absorbing layers; the scene's and the plan's structs | mk_fdtd_auto_cells_per_wave |
+| mk_fdtd_auto_time.h | field energy, ring-down, the scattering matrix and the refinement loop | included by mk_fdtd_auto.h |
 | mk_nf2ff.h | the far field from tangential Fourier fields on the six faces of a box: the complex spherical field, radiated power, directivity and gain | mk_nf2ff_weights, mk_nf2ff_at, mk_nf2ff_grid, mk_nf2ff_intensity, mk_nf2ff_power, mk_nf2ff_gain |
 | mk_mom.h | the method of moments for perfectly conducting surfaces in free space (RWG currents on a triangle mesh; the electric or the combined field equation): delta-gap impedance, plane-wave scattering, the bistatic cross section | mk_mom_build, mk_mom_matrix, mk_mom_plane, mk_mom_gap, mk_mom_solve, mk_mom_current, mk_mom_far, mk_mom_rcs |
 | mk_mie.h | the exact series of a perfectly conducting sphere: the two polarized complex amplitudes and cross sections against angle and frequency | mk_mie_pec_amplitude, mk_mie_pec |
+| mk_mqs.h | magnetoquasistatics of thin wires: complete elliptic integrals K and E; a ring's field and coaxial rings' mutual inductance (closed forms); the Biot-Savart field of a straight segment and of a point dipole; partial mutual inductance of straight filaments and thin-wire kernels (Neumann, inner integral closed); a network of branches with mesh currents driven by source wires, optionally over one conducting plane; a line current over layered conducting ground with an optional thin sheet (Sommerfeld-Carson) | mk_ellipke, mk_mqs_ring_b, mk_mqs_coax_mutual, mk_mqs_seg_b, mk_mqs_dipole_b, mk_mqs_seg_mutual, mk_mqs_wire_mutual, mk_mqs_par_mutual, mk_mqs_mesh_solve, mk_mqs_net_b, mk_mqs_layer_refl, mk_mqs_line_ground |
+| mk_mna.h | lumped circuits in DC, small-signal AC and the time domain, including controlled sources, switches and coupled coils | mk_mna_init, mk_mna_dc, mk_mna_start, mk_mna_ac, mk_mna_step, mk_mna_defaults, mk_mna_reason, mk_mna_free |
 | mk_mom_layer.h | currents on planar metal and vertical vias in a shielded box of layers, by frequency: the wall ports' Z and S, double-delay calibration, the cavity's poles | mk_mom_layer_mesh, mk_mom_layer_matrix, mk_mom_layer_ports, mk_mom_layer_currents, mk_mom_layer_calibrate, mk_mom_layer_deembed, mk_mom_layer_pole, mk_mom_layer_complex_pole |
 | mk_mom_layer_mode.h | the layers' TE and TM reactions; the box's real or complex resonances | mk_mom_layer_mode_work, mk_mom_layer_mode, mk_mom_layer_residual, mk_mom_layer_pole, mk_mom_layer_complex_pole |
 | mk_mom_layer_material.h | dispersive relative permittivity; a good conductor's sheet impedance | mk_mom_layer_epsilon, mk_mom_layer_good_conductor |
@@ -402,6 +435,11 @@ smoothing filters guarantee:
 | mk_red.h | the fixed reduction tree of GPU kits, on the CPU: sums, dot products, extrema, mean and variance | mk_red_sum, mk_red_dot, mk_red_max, mk_red_welford, mk_red_blocks |
 | mk_f32.h | single-precision rules for checking GPU forms: flush-to-zero around a pass, reciprocals made in double | mk_ftz_begin, mk_ftz_end, mk_recip_f32, MK_FTZ_HAVE |
 | mk_dd.h | double-double arithmetic: error-free sums and products, add, subtract, multiply, divide and square root with proved bounds, sums and dot products to about 106 bits | mk_two_sum, mk_fast_two_sum, mk_two_prod, mk_dd_add, mk_dd_sub, mk_dd_mul, mk_dd_div, mk_dd_sqrt, `mk_dd_*_d`, mk_dd_sum, mk_dd_dot |
+| mk_sens.h | first and total variance shares by input or group, randomized Sobol designs, bootstrap intervals, output quantiles and Morris elementary effects | mk_sens_make, mk_sens_analyze, mk_sens_bands, mk_sens_free, mk_morris_make, mk_morris_analyze, mk_morris_free |
+| mk_conv.h | observed order, Richardson limit and absolute fine-grid error estimate from three spacings with unequal refinement ratios | mk_conv3, mk_conv_out |
+| mk_change.h | streaming changes in level, slope and spread relative to a healthy reference, with per-block probability bounds | mk_change_init, mk_change_push, mk_change_scale |
+| mk_change_sensor.h | stuck, adjacent-code, clipped, periodically repeated and silent readings, with per-opportunity probability bounds | mk_change_sensor_init, mk_change_sensor_add, mk_change_sensor_tick, mk_change_sensor_scan |
+| mk_change_batch.h | exact penalized segmentation of an unevenly timed record by changes in mean, variance or fitted line | mk_change_segment |
 
 Each header's top comment describes its method, layouts and limits; each call's comment gives its arguments and
 return values.
@@ -539,6 +577,22 @@ return values.
   the call; a work array must not share elements with x or y.
   `mk_path_map_init` builds a map and `mk_path_find` a path; free them with `mk_path_map_free` and `mk_path_free`
   (safe after a failed call). `mk_path_find` allocates 25 bytes a cell of scratch and frees it within the call.
+- `mk_closest_seg_seg` takes finite 3-D endpoints. Each output is optional. Returned parameters lie in [0,1].
+  A point segment gets parameter zero. The coordinates and squared distance are rounded independently.
+  A null endpoint or a nonfinite coordinate returns NaN and leaves the outputs untouched. Squared distance
+  above the double range gives +infinity. If `long double` has the binary64 exponent range and precision,
+  the nonzero endpoint coordinates may span at most 141 binary exponents. A wider span gives NaN with
+  outputs untouched. The x86 extended exponent range covers every finite double endpoint.
+  Pass NULL for both points to calculate only parameters and squared distance. The call can then identify
+  the active endpoints first and evaluate just their projections. Ambiguous cases use the full calculation.
+- After moving the vertices of an `mk_bvh` in place, call `mk_bvh_refit` before querying it. Keep the triangles
+  and their indices fixed. The call updates all node boxes in linear time using constant additional space.
+  It returns 0 on success, including for a built empty tree, or -1 for missing storage or a nonfinite referenced
+  coordinate. A refusal preserves every previous box. Restore or repair the vertices before using the tree.
+  Free a dependent `mk_wind` before changing the mesh and build it again afterward because its stored moments use the vertices.
+  In a test on a 4,608-triangle sheet, small box queries visited 31.78 nodes per query after a mild drape
+  (31.72 after rebuilding). With a two-turn twist they visited 171.94 nodes (86.05 after rebuilding).
+  Rebuilding recovered its extra cost after about 5,900 such queries at that pose on the test machine.
 - Borrowed pointers: a tree (`mk_bvh`), a graft (`mk_graft`), a potential (`mk_vp`), an obstacle (`mk_refit_obj`), a
   delay line (`mk_delay`) and an allpass (`mk_allpass`) keep pointers to the caller's arrays (the last two to rings a
   power of 2 long), which must outlive them; a hierarchy (`mk_amg`) keeps its first level's matrix
@@ -610,7 +664,224 @@ return values.
   `mk_hex_map` forms the map from the corners relative to corner 0, so an element moved by an offset its corners hold
   exactly gives the same weights bit for bit and its places moved, each rounded once at its own magnitude.
 
+### Mesh diffusion on triangles and tetrahedra
+
+Build the connectivity once with `mk_fem_init`, then call `mk_fem_assemble` with vertex coordinates each time the
+mesh moves. The symmetric matrix `L` is the negative stiffness. The consistent mass `M` and its row sums `lump`
+integrate a constant to the area or volume. Barycentric lumping stays positive on an obtuse simplex. An obtuse
+triangle can give a negative off-diagonal cotangent weight. The quadratic form of `-L` stays nonnegative.
+For a surface tensor, give each triangle the three entries of a symmetric positive semidefinite matrix in its
+edge-aligned tangent frame. The scalar identity takes the same arithmetic path as an omitted tensor. Adjacent
+triangles must agree on winding. Supply reference normals to detect an absolute reversal. Tetrahedra require
+positive signed volume. Zero Dirichlet data restrict both matrices to the free vertices. Open boundaries have
+natural zero flux. Release the shared storage with `mk_fem_free`.
+
+### Semi-implicit BDF steps
+
+For `u' = L u + f(t,u)`, `mk_sbdf_step` evaluates the explicit reaction on the whole vector. Its solve callback
+receives the shift and right-hand side. With mesh mass `M` and signed stiffness `K = mesh.L`, solve
+`(M - gamma K) x = M rhs` using the chosen sparse solver, per species or on a coupled matrix.
+The first SBDF2 step uses SBDF1. Provide two doubles per unknown for SBDF1 or five for SBDF2.
+On a moving mesh with lumped mass, the conserved state can be carried as `q = M u`: evaluate the reaction as
+`M f(q/M,t)` with its current mass. In the shifted solve use the new mass on the left, solve for concentration
+against the supplied right-hand side, and return the new mass times that concentration.
+
+### Exponential Runge–Kutta on periodic grids
+
+On a periodic grid, plan `mk_etdrk4` with the step, axis lengths and a constant Fourier symbol for each species.
+The complex arrays are species-major with x varying fastest. The callback reads and writes physical-space fields.
+The plan holds twelve complex values per species and grid point, two scratch lines and the axis FFT plans.
+The contour calculation runs once at setup. Each step uses four explicit evaluations.
+
+### Sparse generalized modes
+
+For `mk_speig`, supply both triangles of the symmetric stiffness and mass in sorted CSR. For the longest diffusion wavelengths, negate the assembled `mk_fem` matrix
+`L` and pass that positive semidefinite stiffness together with its mass `M`. The smallest algebraic eigenvalues of a negative stiffness describe the shortest spatial scales.
+The k returned vectors occupy consecutive columns of length n and satisfy `X^T M X = I` to rounding. The constant
+Neumann mode is included. A positive definite preconditioner may use `mk_amg_pc` on a regularized stiffness.
+For a changed mesh, `mk_speig_start` takes the previous low modes in the first supplied vector columns. Other columns
+start from the seed. An initial space containing only higher invariant modes may reproduce those modes.
+The block width sets working storage. A width greater than k supplies extra search directions. Return 0 gives all k
+pairs, 1 signals an exhausted iteration budget or stalled search, and -1 signals an invalid input or numerical failure.
+
+### Reaction–diffusion stability
+
+`mk_turing_rate` takes `q = k*k` and returns the largest real part of the eigenvalues of `J - q D` for the supplied
+reaction Jacobian and diagonal or full diffusion matrix. With `J = {0.8, 1, -1.8, -1}` in row-major order and
+diagonal `D = {1, 20}`, the scan on `0 <= k <= 1.1` finds a growing band from 0.2719561 to 0.8222164 and a fastest
+wavelength of 12.91072 length units. Test that the homogeneous mode decays to establish a diffusion-driven instability.
+`mk_turing_spectrum` takes nonnegative eigenvalues of the positive spatial operator. It returns growth rates and
+zero-based indices in input order. An exactly zero angular wavenumber has infinite wavelength.
+
+### Speech onsets
+
+`mk_onset_push` takes one frame's speech score, such as a voice-activity detector's probability, and the frame's time
+in seconds. It returns 1 at an onset: speech that lasts at least `min_on` after at least `min_off` of silence. Speech
+starts at a score of at least `on` and lasts while scores stay at or above `off`, so scores between the two neither
+start nor end it. A run shorter than `min_on` is ignored and does not restart the silence clock. The onset's time is
+the first frame of its speech; the report comes `min_on` later. Speak 5 s, pause 30 s, speak 1 s and pause 6 min: two
+onsets, at 0 s and 35 s. `mk_onset_run` does the same over an array of frames at equal steps. Without a detector,
+`mk_onset_floor_score` scores a frame's level (`mk_onset_dbfs`) by its height over a noise floor that rises at most
+1 dB/s and falls at most 30 dB/s. Every default is MADE UP: `on` 0.5, `off` 0.35, `min_on` 0.10 s, `min_off` 1.0 s,
+and the floor's -50 dBFS start, its rise and fall, and its score from 6 dB (0) to 18 dB (1) over the floor.
+
+### Automatic FDTD grids
+
+`mk_fdtd_auto_build` turns a scene in metres into everything `mk_fdtd` needs: three graded axes, a material for each
+cell, the edges thin conducting sheets hold at zero, dispersion poles with each cell's fraction, line ports and probes.
+A scene lists materials (the background first), shapes with priorities (boxes, extruded polygons with holes, closed
+triangle meshes, sheets), ports, probes, the band `fmin` to `fmax` in Hz and `phase_error`, the fractional phase error
+a wavelength allowed. Give the limits and the wall type of each face with `bounded` 1, or leave them out for six
+absorbing faces around the shapes. Start the plan with `{0}` and free it with `mk_fdtd_auto_free`.
+
+```c
+#include "mk_fdtd_auto.h"
+
+mk_fdtd_auto_material air = {.eps_r = 1, .mu_r = 1};
+mk_fdtd_auto_line port = {.start = {0.006, 0.007, 0}, .end = {0.006, 0.007, 0.003}, .resistance = 50};
+mk_fdtd_auto_scene s = {.materials = &air, .nmaterials = 1, .ports = &port, .nports = 1, .fmin = 1.4e8, .fmax = 2.8e8,
+    .phase_error = 0.04, .bounded = 1, .hi = {0.012, 0.014, 0.003}, /* a capacitor: plates at z 0 and 3 mm, */
+                                                                    /* magnetic walls at its sides */
+    .face = {MK_FDTD_PMC, MK_FDTD_PMC, MK_FDTD_PMC, MK_FDTD_PMC, MK_FDTD_PEC, MK_FDTD_PEC}};
+const double f[3] = {1.4e8, 2.1e8, 2.8e8};
+double re[3], im[3];
+mk_fdtd_auto_record rec;
+mk_fdtd_auto p = {0};
+const char *err = mk_fdtd_auto_build(&p, &s, 1.0); /* NULL, or the reason; refinement 1; 2 halves the cells' widths */
+if (!err) err = mk_fdtd_auto_scatter(&p, f, 3, s.fmin, s.fmax, (mk_fdtd_auto_stop){60000, 45}, re, im, &rec); /* S11 */
+mk_fdtd_auto_free(&p);
+```
+
+`mk_fdtd_auto_scatter` drives each port in turn until the field energy has fallen by `energy_db` from its peak and
+returns the complex scattering matrix on power waves; `mk_fdtd_auto_converge` refines the grid until no entry at any
+frequency changes by more than a tolerance. `mk_fdtd_auto_init` starts the solver from a plan for a run of your own, and
+`mk_fdtd_auto_write_axes` writes each grid line with the reason it is there. A loaded cavity's first two modes converged
+at order 2.18 over five grids, to 0.055 % of the exact roots; at 0.5 % the automatic grid took 1848 cells, the best
+nearly uniform grid made by hand 2400.
+
+### Near magnetic fields of wires
+
+`mk_mqs.h` is for circuits small against the wavelength: currents drive fields without delay, by Biot and Savart's law,
+and couple through mutual inductance, by Neumann's formula. SI units. A ring's field (`mk_mqs_ring_b`) and two coaxial
+rings' mutual inductance (`mk_mqs_coax_mutual`) are closed forms in the complete elliptic integrals (`mk_ellipke`).
+Other shapes are straight segments: `mk_mqs_seg_b` adds a segment's field to a vector, `mk_mqs_seg_mutual` and
+`mk_mqs_wire_mutual` give two segments' partial mutual inductance as filaments and as round wires, and
+`mk_mqs_par_mutual(l, r)` a wire's own. `mk_mqs_mesh_solve` finds the currents that source wires induce in a network of
+resistive branches, above a perfectly conducting plane if there is one, and `mk_mqs_net_b` their field. By reciprocity
+the voltage a loop picks up from a magnetic moment m is j omega m . B, B the field at the moment of 1 A in the loop.
+`mk_mqs_line_ground` is a long wire over layered conducting ground, with or without a thin conducting sheet between.
+
+### Paths in a velocity grid
+
+`mk_trace_grid` holds a grid's nodes (`n`, `lo`, `h`), the three velocity components at them and a byte mask, 0 for a
+node in the flow. `mk_trace_line` follows the streamline through a seed in steps of equal length, downstream or, with a
+negative step, upstream. It says why it ended: a closed node (a solid, or outside the flow), the grid's box, the length
+asked for, a speed under the limit, the room for points, or a velocity that is not finite. `mk_trace_carry` moves a point
+for a time, each step at most one spacing long. Each takes fourth-order steps (`mk_rk4_step`) through the trilinear
+velocity (`mk_sdf_sample_fields`, which finds the cell once for all the fields it is given).
+
+```c
+#include "mk_trace.h"
+
+/* u, v, w: 64^3 floats each, x fastest; solid: a byte a node */
+mk_trace_grid g = {.n = {64, 64, 64}, .lo = {0, 0, 0}, .h = 0.01, .u = {u, v, w}, .mask = solid};
+static double xyz[3 * 2000];
+static float speed[2000];
+int stop, n = mk_trace_line(&g, (double[3]){0.1, 0.3, 0.3}, 0.003, 2.0, 1e-3, xyz, speed, 2000, &stop); /* n points */
+```
+
+### Lumped circuits
+
+Describe terminals by node number (0 is ground), and currents from the positive terminal to the negative one.
+`mk_mna_init` copies the element list into a zeroed circuit. An ideal voltage source, switch, capacitor or coil exposes
+its branch current. A resistor, independent source, any of the four linear controlled source forms, exponential diode,
+mutual inductance or two-terminal current/derivative callback can share the same circuit. A time-dependent independent
+source takes a waveform and caller context. Node `k` has voltage `s.x[k-1]`. `s.current[j]` gives element `j`'s
+accepted terminal current. The circuit's fields are read-only to the caller.
+
+Start from a DC operating point with `mk_mna_dc`, or specify capacitor voltages and coil currents by element index with
+`mk_mna_start`. `mk_mna_ac` returns complex node voltages and branch currents at a frequency in Hz, using the derivatives
+at the DC operating point for nonlinear devices. A linear AC solve can start directly from the element list.
+
+`mk_mna_step` advances using trapezoidal or variable-step BDF2 integration. With null options it takes the requested
+duration. With `mk_mna_opts` the duration is a ceiling and a report is required. Read `used` for the accepted step and
+`next` for the next suggestion. The error estimate compares stored voltages and currents against backward Euler.
+Land at a switching instant, then change the switch settings or set the event argument for a discontinuous source.
+Two backward-Euler half steps damp the edge before second-order integration resumes. Endpoint current imbalance is
+reported in amperes, maximum node charge defect in coulombs, stored energy, source work, dissipated work and the
+signed energy defect in joules. Positive source work delivers energy to the circuit, and the defect is the change in
+storage plus dissipated work minus delivered work. The trapezoidal rule uses midpoint voltage times midpoint current.
+BDF2 uses the same work quadrature, while backward Euler uses right-end work.
+
+`MK_MNA_DENSE` factors the real equations for every solve. `MK_MNA_FIXED` reuses the same dense factor for identical
+linear coefficients and switch positions. `MK_MNA_SPARSE` applies GMRES to the same coefficients in compressed rows.
+All three reserve their real-step storage at initialization. AC uses a temporary complex dense factor. A refused call
+preserves the accepted circuit, time and output. Call `mk_mna_reason` to describe the status, and `mk_mna_free` when done.
+
+### Input sensitivity and numerical convergence
+
+Use `mk_sens_make` to obtain model inputs for a power-of-two number of point pairs per independent scramble.
+Each pair has one A row, one B row and one row per group with that group's B values substituted in A.
+Evaluate each row once. With `m` outputs store output `o` in `y[row*m+o]`. A nonzero byte in the optional
+failure array or any nonfinite model result returns `MK_SENS_FAILED` and preserves the destination.
+
+`mk_sens_analyze` gives the variance share due to each group alone (first order) and including all its interactions
+(total). Its optional intervals resample complete independent scrambles with a separate seed. `mk_sens_bands`
+computes marginal output quantiles using the A and B responses. For cheaper screening, `mk_morris_make` needs
+only `d+1` evaluations per trajectory. `mk_morris_analyze` returns the mean signed effect, its mean magnitude
+and sample standard deviation per unit of input probability. Release the generated design with its matching free call.
+
+`mk_conv3(h, value, safety, &out)` takes fine, medium and coarse spacings and one scalar value on each grid.
+For `h={1,2,6}`, `value={11,14,46}` and `safety=3`, it returns order 2, extrapolated value 10 and absolute
+fine-grid error estimate 3. The resulting band around the fine value runs from 8 to 14. For a nonzero fine value, dividing the
+absolute estimate by its magnitude gives the fractional index.
+
+### Changes in a stream or a recorded series
+
+Include `mk_change.h` for all three procedures. Give the streaming chart a healthy reference line, its noise standard
+deviation, a block size and a false-alarm budget. `mk_change_push` checks the level, slope and residual spread when a
+block fills. Each alarm gives the test, the first and last observed times, the statistic and its probability bound.
+At eight complete blocks a day and a budget of 0.03 (MADE UP example), a healthy Gaussian stream produces 0.24 alarms a day on average.
+For exponentially correlated noise supply its correlation time in seconds. A separate healthy sample can provide a
+robust scale through `mk_change_scale`, which uses the median absolute deviation.
+
+For sensor faults, supply the smallest reported step and a lower bound on fresh noise after accounting for past values.
+Include any saturation rails. Each rail needs its own healthy hit probability bound. The silence test takes a lower
+bound on the arrival rate of valid readings. Call `mk_change_sensor_tick` to test a gap while the sensor is quiet.
+Unknown step or noise disables run and repeat checks. NaN marks a missing observation. For a recorded series,
+`mk_change_sensor_scan` returns the same alarms, including silence up to the specified end time.
+
+For a recorded series, choose level, spread about a known center, or a change in fitted line. `mk_change_segment`
+minimizes the total segment cost plus a penalty for each cut. It returns original row numbers, times and probability
+bounds for the chosen model across the whole record. The header gives the costs, scale units and output capacities.
+
 ## Known limits
+
+- `mk_fdtd_auto` draws sloping and curved surfaces as staircases and bounds each shape by its box when it picks cell
+  widths. `phase_error` bounds the phase of a wave in a uniform medium; it does not qualify a device: refine until the
+  answer settles. Its field energy leaves out what dispersive media and absorbing layers store. The open faces' margin
+  assumes the decay of waves at `fmin`, not of a near field. A sheet is a perfect conductor on a plane of constant z.
+- `mk_mqs` leaves out the displacement current, so its error grows as (2 pi r / wavelength)^2 over a distance r: 0.1 %
+  at 1/200 of a wavelength. Wires are thin against their length and spacing: a ring of 200 pieces was 9.3e-5 off
+  mu0 R (ln(8R/r) - 2). Near m = 1 `mk_ellipke`'s E loses digits as K/E grows, and `mk_mqs_coax_mutual` loses them as
+  1/k^3 for small or distant rings.
+- Mesh assembly uses piecewise-linear elements. Surface diffusion tensors use the local tangent frame.
+  An obtuse triangle can give a negative edge weight, and an absolute surface reversal needs reference normals to detect.
+- SBDF assumes a fixed step. Its explicit reaction can limit that step even with an accurate implicit solve.
+- ETDRK4 requires a periodic grid and a fixed, Fourier-diagonal linear term. A changed step or symbol needs a new plan.
+- `mk_speig` tests the true pair residual divided by `(||L||inf + |lambda| ||M||inf) ||x||2`. A zero stiffness gives
+  zero residual. This backward-error tolerance can be much larger than the relative accuracy of a small positive value.
+  Materially indefinite mass is invalid. The iterative call checks the mass on the trial space. A complete trial space
+  uses dense Cholesky and the dense symmetric solver. The projected dimension is at most 46340. Extreme matrix scales
+  can exceed the range of double products. A small spectral gap can require many block updates.
+- `mk_turing_scan` searches a caller-specified finite interval. It refines detected extrema and crossings, including the
+  determinant vertex for two species. Narrow peaks, gaps and neutral tangencies in general systems can require finer
+  sampling. Bands meeting the search endpoints are clipped there. `mk_turing_spectrum` evaluates every supplied
+  discrete mode. Each growth-rate evaluation costs O(n³) for n species.
+- `mk_onset` sees only the score. A cough, a laugh or a door that holds it for `min_on` is an onset; a soft start under
+  `on` is reported late by the score's rise; speech within `min_off` of other speech is never an onset, whoever speaks.
+  Its MADE UP defaults have been run on synthetic audio only, not on recorded speech. An energy floor started below the
+  real background reads that background as speech until the floor has risen to it.
 
 - `mk_minmax.h` orders -0 below +0 on every machine. A NaN goes to the linked C library's function. glibc 2.44 orders zeros the
   same way; an older glibc or another C library may not, so only a zero's sign can differ from its own `fmax` and `fmin`.
@@ -890,6 +1161,13 @@ return values.
   one passes the largest double (T - Tref past 1e307 for C1 17.44) they give 0, inf or NaN, not the law's value.
   `mk_rate_walther_fit` also refuses nu up to 0.3 + 2e-16 (nu + 0.7 rounds to 1), an infinite nu, and temperatures so
   near that their log10 are equal.
+- `mk_grav_normal` is the WGS 84 normal field: the ellipsoid's attraction and the centrifugal acceleration of uniform
+  rotation, nothing else. Terrain, density anomalies, tides and changes in the rotation need data the kit does not
+  have, and a height above sea level needs the geoid height added to be a height above the ellipsoid. Below the
+  ellipsoid it continues the outside field into the ground, a formula, not the Earth; it refuses a point on or past the
+  focal disk along the inward normal, the centre too, and its signed downward component can turn negative far above
+  the equator. The errors given for `mk_grav_surface_fast` and `mk_grav_site` are the largest differences from the
+  field on the points sampled (a 0.001-degree grid; 257 heights), not proved bounds.
 - `mk_hhd_init` takes nx up to 2^28, ny up to 2^27 and at most INT_MAX corners, (nx + 1) (ny + 1): 46340 x 46340 is
   refused. A potential grows with the frame, so `mk_hhd_split` returns -1 sooner near the largest double on a larger
   frame: a random field splits up to about 4e307 at 2 x 2 and 4e304 at 1024 x 576. `mk_hhd_readout`'s energy shares are
@@ -1042,7 +1320,9 @@ return values.
   2^32 - 5, all 440 within the limit were the correctly rounded value and 81 of the 112 past it were not (against MPFR).
 - `mk_sym_eig` and `mk_svd` are normwise backward stable: small eigenvalues and singular values are accurate to a small
   multiple of n eps max|a| (max(m, n) for `mk_svd`), not relatively. Both are serial, take at most 46340 a side, and
-  return -1 for a value not settled (30 QL steps a value, 30 k QR steps in all).
+  return -1 for a value not settled (30 QL steps a value, 30 k QR steps in all). At that QR limit `mk_svd` first
+  splits the block where a coupling is within 2^-51 of the sum of its two values, which equal singular values can keep
+  after their rounding, and refuses only if none is.
 - On one core of an x86-64 desktop, against reference LAPACK 3.12.1: `mk_sym_eig` took 0.69 to 0.78 of `dsyev`'s time
   with vectors and 0.91 to 1.01 of it for values alone, at n 50 to 800 (at n 400 under a tenth of `mk_sym_jacobi`'s);
   `mk_svd` 0.79 to 0.87 of `dgesvd`'s on square matrices from 50 to 800, but 1.46 at 2000 x 200 and 1.36 at
@@ -1206,6 +1486,45 @@ return values.
 - Neither `mk_smooth.h` nor `mk_dd.h` threads; a caller's parallel loop over a grid's lines gives the same bytes at any
   thread count.
 
+- `mk_fdtd`'s row table holds up to eight runs of one material (MADE UP bound) for each component and interior row. Rows
+  with more changes, grids with fewer than eight cells along z, and a grid whose table could not be allocated use the
+  full coefficient arrays. Absorbing layers and loads keep their own work. The speed depends on the grid's shape, the
+  materials, the thread count and the memory's bandwidth. On one machine, one thread, 8 million cells: 109 million cell
+  updates a CPU-second for a patch antenna with absorbing faces (43.5 in 1.30.0), 200 for an empty box (54.3).
+- `mk_trace_line` and `mk_trace_carry` look at the mask and the box at the end of each step only: a step longer than a
+  solid is thick can pass it. The nearest node decides, so a wall stands half a spacing in front of its first closed
+  node. Near a stagnation point a line of equal steps can go back and forth across it: give a `min_speed` above the
+  speed one step from it. The field is the one given, at one time: a steady flow, or a frozen instant of one that
+  changes.
+- `mk_mna` requires finite positive R, C and L. Coupled coils need a positive definite inductance matrix, and a coupling
+  coefficient within 5e-11 of 1 is refused (MADE UP bound): an ideal transformer is a pair of controlled sources. The
+  dense solve refuses a pivot at or below 1e-13 of its matrix, scaled by rows and columns, and a matrix whose solution
+  for fixed pseudorandom numbers passes 1e14 (MADE UP bound), which also turns away some poorly scaled circuits. A part
+  that only blocking junctions hold, such as a rectifier bridge and its floating source between two charging pulses, has
+  no potential a double can find and is refused as singular: give it a leakage resistor, for example 1e9 ohm from one of
+  its nodes to ground. AC refuses a circuit whose scaled equations have a condition estimate of 1e14 or more. The sparse
+  solve tests a matrix with a right side of fixed pseudorandom signs before its first use, and after a switch moves;
+  GMRES can still fail to converge on a regular one. The caller supplies the times of discontinuities and consistent
+  initial conditions. An impulse at an ideal constraint's change is spread over the event step. The error estimate is
+  local and covers capacitor voltages and coil currents, not the algebraic unknowns. The energy defect includes the time
+  step's and the quadrature's error.
+- `mk_sens`: the indices assume independent inputs and a finite, nonzero output variance. The built-in Sobol design
+  takes up to 555 inputs. A base output that is constant, or varies by no more than 16 epsilons of its size (MADE UP
+  bound: the model's own rounding), is refused, and so is a bootstrap resample without variance. Finite samples can give
+  indices outside [0, 1]. The percentile intervals are approximate and marginal; few scrambles (nominal 90 % intervals
+  covered 86 % at 32), or rare scrambles with large errors, can make them too narrow. With an unbounded input law the
+  Morris grid covers the probabilities 1/(2L) to 1 - 1/(2L) for L levels, and its effects describe that inner range.
+- `mk_conv3` assumes systematic refinement and one dominant power of the spacing, and three points leave nothing over to
+  test that. Roache's original safety factor is 3; 1.25 needs evidence of a smooth, reliable fit. Its status tells apart
+  a reversal, no positive order, values at their rounding (the fitted error under 16 steps of the finer values: MADE
+  UP), invalid data and a result out of range. The band estimates the discretization error, with no probability.
+- `mk_change.h`: the chart assumes Gaussian errors, a valid reference, and sampling times that don't depend on the
+  errors. A short excursion can disappear within a block. A reference or correlation time estimated from data, and
+  coarsely rounded readings, make the stated rate approximate. Equal readings are ordinary when the noise is much
+  smaller than the step. Nothing here can tell a sensor that makes up plausible readings. Repeating blocks are found up
+  to 32 readings long. `mk_change_segment` takes time in proportion to the square of the number of readings, and its
+  bounds assume independent errors; a cut between two fitted lines can be a change of level, of slope or of both.
+
 ## What the tests check
 
 - t_vec: known turns, composition, matrix round trips, inverse transforms, slerp, constant-rate integration, `mk_lerp`.
@@ -1222,6 +1541,16 @@ return values.
   its own roundings; a Q10 over 10 K; the activation energy that doubles a rate from 298.15 to 308.15 K; the equivalent
   time of a history of constant pieces, and back; the universal WLF pair moved 50 K, and its hold before the pole;
   Walther through its two points and between them; each refusal.
+- t_grav: standard gravity as 980.665 cm/s^2; the field at the equator and the poles against the published WGS 84
+  values, and its surface potential and area mean against an independent quadrature; growth with latitude and equal
+  hemispheres; 100 points at height and five below the ellipsoid against the derivative of the potential; the surface
+  gradient against differentiation in height at 37 latitudes; the surface quadratic on 36,000 latitudes off its grid,
+  and the site constant at both ends of its band and on 4001 heights; each refusal, the output untouched. check.sh also
+  regenerates the quadratic and both measured errors from the field (`test/grav_generated.sh`; with `--write` it
+  updates the header after a change to the field) and fails if the header's copy differs: the quadratic's largest
+  error on the 0.001-degree grid from -90 to +90 degrees is 6.02e-8 m/s^2, and a constant at 45 degrees and 100 m
+  over 0 to 200 m is within 3.09e-4 m/s^2 at its 257 heights. `test/gen_grav.c --site LAT H LOW HIGH` prints a site's
+  constant and its error.
 - t_fft: a cosine's two bins, Parseval, round trips, a direct DFT in 1-D, 2-D and 3-D, split equal to complex, real
   input; `mk_fftm` against a long-double DFT within its stated bound, both directions, at every length to 520 and at
   13 lengths to 2^20 (Bluestein's included), its stored twiddles and chirps correctly rounded, and its direct-sum
@@ -1243,6 +1572,10 @@ return values.
   (a zero pivot, a pivot 1e-17 of its row that needs pivoting, a NaN in b, n 0, a NaN right side); the pivot test's
   edge for both: a pivot of exactly 2^-52 of its row refused, one just over taken.
   Also mk_lstsq's refusals of a NaN b and of an answer past the range; x = 2^1023; a residual of 1e200.
+- t_speig: two random sparse pencils against dense Cholesky reduction, consistent-mass 1-D and repeated 2-D Neumann
+  modes, both stiffness signs, deflation, true residuals, mass orthogonality, seeded bits, callback and input failures.
+- t_turing: two-species Schnakenberg and Gierer–Meinhardt bands and peaks against their closed forms, complex growth,
+  cross diffusion, disjoint bands, discrete modes, clipped intervals, boundary cases and failure returns.
 - t_symeig: random matrices of 3 to 150 (residual and orthogonality within 4 n eps max|a|, values ascending, at most
   3 n steps), values alone the same bits, a NaN below the diagonal not read (the same bits), the matrix times 2^900 and
   2^-1000 (values scaled exactly, vectors the same bits), the values within 8 n eps max|value| of `mk_sym_jacobi`'s;
@@ -1253,7 +1586,8 @@ return values.
   orthogonality of U and V within 4 max(m, n) eps max|a|, values descending), values alone the same bits, the matrix
   times 2^900 and 2^-1000 (values scaled exactly, vectors the same bits), the largest value against the square root of
   the Gram matrix's largest eigenvalue; known values 3, 2, 2, 1e-4, 1e-8, 1e-12 within 1e-14, a rank-2 7 x 5, the shift
-  matrix and a bidiagonal with a 0 on its diagonal (the zero-chasing paths), the zero matrix; refusals.
+  matrix and a bidiagonal with a 0 on its diagonal (the zero-chasing paths), the zero matrix; a 4 x 2 of orthogonal
+  columns of equal norm, a case that can exhaust the QR iteration limit; refusals.
   Also a value past the range refused, tall and wide; u alone and vt alone the same as both.
 - t_band: x and L against `mk_chol`'s dense ones for n 1 to 200 and bandwidths 0 to 20 (past n among them), within
   8 (bw + 1) eps; a partial factor's trailing block against the dense Schur complement, and forward, a dense Schur solve
@@ -1372,6 +1706,19 @@ return values.
   the printed tables' 0.975 and 0.95 points; `signgam` untouched; the three points where fuzzing found the largest
   errors against the stated bounds, each against an MPFR reference.
   Also the chi-square family at k = 2^-1074, its ends, tail and upper quantile.
+- t_fem: local stiffness and mass, a tensor plane, the surface spectrum of a refined sphere, Dirichlet and Neumann
+  modes of a tetrahedral cube, winding, degeneracy and repeated assembly on moved vertices; a winding fault before an
+  out-of-range index reported as the first bad element.
+- t_onset: the example above at 10 ms frames (onsets at 0.0 and 35.0 s), the array call against the stream; bursts
+  under `min_on`, one exactly at it and a 0.15 s cough; pauses inside speech and pauses of 0.9 and 1.1 s against
+  `min_off`; scores dithering around `on`; a short burst just before speech; the energy score on synthetic 16 kHz audio
+  over a steady and a rising noise floor with a one-frame dropout (the same two onsets, the floor within 3 dB of the
+  noise); a full-scale sine at -3.01 dBFS; refusals leave the detector unchanged, and the floor too when its first level
+  is infinite.
+- t_sbdf: temporal orders on a split linear system and on periodic Gray–Scott and Gierer–Meinhardt fields, with
+  sparse linear solves, separate and coupled species, startup, refusals and retry.
+- t_etdrk4: periodic modes in one through three dimensions, fourth-order convergence, the published contour
+  coefficient digits and the Kuramoto–Sivashinsky convergence curve, callback failures and reuse.
 - t_ode: RK4's order 4, Dormand-Prince against its tolerance and backward, Verlet's order 2 and bounded energy,
   Robertson's kinetics against Hairer and Wanner's reference values, Van der Pol at mu 1000 against its asymptotic
   period, BDF orders 1 and 2, an infinite first step, atol 0 with a component that stays exactly 0 (all three
@@ -1477,6 +1824,9 @@ return values.
   their formula), sums, a constant line at every edge rule, its variance, an impulse, underflowing weights dropped, a
   sigma whose square underflows; every refusal of each call.
   Also the caller's work of exactly the size asked for, nothing written past it.
+- t_geom_segment checks crossings, skew and parallel segments, point segments, the numeric range and invalid inputs.
+- t_geom_refit checks every node against its descendant faces, compares rays, nearest points, inside tests and
+  crossings with a fresh build after vertex moves, and checks stable tree storage and thread-independent node bytes.
 - t_geom: closest point against an independent method (200000 cases), ray-triangle against Möller-Trumbore, rays
   aimed at every edge and vertex of a closed sphere (none slips through), tree queries against brute force, inside
   tests against analytic solids, and edge cases (NaN and 1e308 vertices, deep trees, ties, slivers); zero-area triangles
@@ -1570,7 +1920,7 @@ return values.
   meshcheck.
   Also the probe's refusal of a corner index out of range and of a NaN coordinate. Holed sections include a hollow
   cylinder, a box with two bores, concentric rings, a separate cavity wall and cuts on either side of a coplanar
-  shoulder. The tests check cap coverage, shared triangles, winding, closed edges, crossing counts, signed volumes
+  shoulder, and a cavity with a row of vertices 2^-60 off the plane. The tests check cap coverage, shared triangles, winding, closed edges, crossing counts, signed volumes
   and repeat cuts through a shared face.
 - t_lod: a layer with two parts encoded, the mapped payload encoded again byte for byte, a truncated, corrupt or falsely
   bounded pack refused, cluster sizes, local indices, spheres and cones covering every decoded triangle, a curved grid
@@ -1692,6 +2042,15 @@ return values.
 - t_fdtd_disp: a 64-pole wideband dielectric against its permittivity and loss, refused fits, pulse reflection, phase
   velocity and attenuation in dispersive media against analytic solutions, a lossless cavity's energy, bulk and surface
   loading of one edge and its port in either order, and the ownership of a load rolled back.
+- t_fdtd_auto, with its parts: the phase bound and the index bounds of Debye, Drude and Lorentz media, a layered scene
+  built twice to the same bytes, sheet edges at their place in the cell, ports and probes on the grid, each refused scene
+  (_auto); shapes, holes, priorities, sheets and closed meshes of either winding against counted tags, overlaps down to
+  one unit in the last place (_geom); a loaded cavity's two modes on five grids against the exact roots, its order and
+  its cell count against uniform grids (_cavity); a microstrip's impedance and permittivity on four grids against
+  Hammerstad and Jensen, Kirschning and Jansen and the shielded moment solution (_line); the derived air margin and the
+  absorbing layer's reflection (_boundary); ring-down, a capacitor's S11 against its static value, the refinement loop's
+  own change recomputed, reciprocity of two unequal ports (_time); a patch antenna's port and spectrum arithmetic
+  (_patch; with `--study` its full refinement).
 - t_nf2ff: the line weights on monomials, signed Fourier moments of six monomials against independent integration,
   each face orientation against Cartesian fields, both complex polarizations in the intensity, unequal solid-angle
   weights, the phase, polarization, power and directivity of analytic dipoles (a displaced Hertzian source within
@@ -1703,6 +2062,13 @@ return values.
 - t_mie: amplitudes against a reference computed apart to 150 digits (within 5e-13), the optical theorem, the Rayleigh
   limits of the electric and magnetic dipoles, bistatic cross sections in square metres, the static limit, an
   unrepresentable cross section refused.
+- t_mqs: K and E against Gamma(1/4), Legendre's relation and a periodic trapezoid (within 4e-15); polygons' Biot-Savart
+  fields and Neumann sums, extrapolated over two sizes, against the ring on its axis (7.6e-10) and off it (3.4e-9) and
+  against Maxwell's coaxial rings (1.4e-9 to 1.6e-7); a 10 km segment against mu0 I / (2 pi d), an oblique one against
+  quadrature; the dipole against a small ring; parallel filaments against their closed form; a wire ring's inductance
+  from its pieces (9.3e-5; plain filaments 1.8e-2); the mesh solver against the two-circuit formula with and without a
+  conducting plane; layered ground against images, an insulating ground, its own recursion and a thin conducting sheet;
+  refusals.
 - t_mom_layer: the FFT matrix against a direct modal sum, sheet-to-via reactions against direct projections, sheet
   impedance, connected rooftops and vias, cell-average current densities, three polarization laws and DC conduction,
   wall-port Z's reciprocity with a grounded via, the lossless S's Hermitian product, a calibrated stripline's
@@ -1737,7 +2103,7 @@ return values.
 - t_vfit_passive: violation bands of a scattering model against their analytic ends (within 3e-12 rad/s), the
   Hamiltonian's crossings, unit feedthrough approached from above, an all-pass with no band, lossless directions beside
   an active mode, polynomial scattering, residue repair of near-unit feedthrough and a lossless bypass, a limited
-  correction that keeps the model, refusals.
+  correction that keeps the model, two all-pass sections on conjugate poles below, at and above unit gain, refusals.
 - t_vfit: `mk_vfit_adaptive` on resonant responses sampled on request: no frequency asked twice, the first sample at
   the largest disagreement, fewer calls than the best uniform grid for the same error, a sampled two-port fitted to its
   continuous violation band and repaired to a peak gain of 1 with its poles and D kept, refinement of the candidate
@@ -1762,6 +2128,30 @@ return values.
   dot products of 60 integer sets (n 100 to 20,000, condition numbers to 3e17) against exact 128-bit sums: the error
   within c u^2 sum_k |S_k|, hi faithful and the nearest away from a midpoint, rounded right on every set where `mk_sum`
   is not; the midpoint case 2^106 + 2^53.
+- t_fdtd_rows: every field, history, port current and Fourier plane against the per-site update, bit for bit and step by
+  step, on uniform and graded grids with mixed materials, thin sheets, absorbing faces, loads and ports; rows with up to
+  and over eight runs; the uniform row in the header is the one `test/gen_fdtd_rows.awk` makes from the per-site body.
+- t_trace: several fields sampled at once against `mk_sdf_sample` bit for bit, at nodes, outside and at NaN; a line in a
+  uniform field straight to 5e-15 of its length; one turn of a rotation, its radius and its order (4) at three step
+  sizes; a line traced back to its start; stops at closed nodes, the box, a stagnation point, a point at rest, a length,
+  a number of points and a NaN velocity, at the point and a step ahead; particles in a rotation and a saddle against
+  their exact paths, early ends with the time they took; refusals with nothing written.
+- t_mna: each element's sign and gain against hand solutions; RC, RL, RLC and coupled-coil responses, a diode rectifier
+  and a buck converter against closed forms or bracketed roots; the steppers' order, also with unequal steps; switch
+  events; charge, current and energy balances; step control and retries; junction currents down to 1e-18 A and
+  junctions floating at 100 kV; floating islands, loops of voltage sources, sources that set each other, islands only a
+  control terminal sees and complete coupling refused, each with its reason; the sparse solve against the dense one.
+- t_sens: the Ishigami and Sobol g functions' exact indices, additive and pure-interaction models, groups, several
+  outputs, four input laws, quantile bands, intervals equal to a bootstrap over whole scrambles done in the test, the
+  seeds' effects; Morris screening of 64 inputs; failed and non-finite runs, constant outputs and outputs that vary by
+  rounding alone refused.
+- t_conv: orders 1, 2 and 4 with unequal ratios and both signs, a mixed series, spacings and values at the ends of the
+  double range; the band holds the limit for rounded series down to changes of a few steps (23,760 series); oscillation,
+  divergence, rounding, range and bad input told apart with the output untouched.
+- t_change: the chart's three statistics and their probabilities worked by hand, a correlated case at uneven gaps, a
+  missing reading, the robust scale, refusals. t_change_batch: cuts and bounds worked by hand; every partition of 72 small
+  records enumerated; a fitted line's cost with two readings down to 1e-15 s apart against a direct sum. t_change_sensor:
+  each kind of fault and its probability, quiet and noisy codes, rails, gaps, scan against stream, refusals.
 - t_regr: exact inputs that once gave wrong results, hangs or overflows in mk_ovl, mk_dec, mk_graft, mk_geom and mk_sdf;
   calls that could hang run in a child process under a CPU limit.
 - t_hooks: rows that replace a library call for the headers they include: malloc failing at each of `mk_fft3_c`'s
@@ -1786,6 +2176,12 @@ mk_sobol.h and mk_hexq.h carry, beside their tables, the copyright and licence n
 licences ask: Joe and Kuo's for the direction numbers, PyFR's for Witherden and Vincent's rules, Diallo and Worku's for
 theirs.
 
+- mk_speig.h: A. V. Knyazev (2001), “Toward the optimal preconditioned eigensolver,” Algorithm 5.1, p. 527.
+  [SIAM Journal on Scientific Computing](https://doi.org/10.1137/S1064827500366124)
+- mk_turing.h: A. M. Turing (1952), “The chemical basis of morphogenesis,” pp. 47–51. J. D. Murray (2003),
+  Mathematical Biology II, 3rd ed., pp. 76–77 and 83–87. A. Gierer and H. Meinhardt (1972), “A theory of biological
+  pattern formation,” p. 33. P. K. Maini, D. L. Benson and J. A. Sherratt (1992), “Pattern formation in
+  reaction-diffusion models with spatially inhomogeneous diffusion coefficients,” p. 203.
 - mk_vec.h: Shepperd 1978, "Quaternion from rotation matrix".
 - mk_rng.h: Blackman and Vigna 2021, "Scrambled linear pseudorandom number generators" (xoshiro256**). Steele, Lea and
   Flood 2014, "Fast splittable pseudorandom number generators" (splitmix64). Box and Muller 1958, "A note on the
@@ -1865,6 +2261,12 @@ theirs.
   PyFR's BSD-style licence). Diallo and Worku 2026, "High-order symmetric positive interior quadrature rules on two and
   three dimensional domains", arXiv:2601.14488 (degree 13 to 21; their data, under the MIT licence). Hammer and Stroud
   1958, "Numerical evaluation of multiple integrals II" (the 14-point rule of degree 5).
+- mk_fem.h: Meyer, Desbrun, Schröder and Barr (2003), “Discrete Differential-Geometry Operators for Triangulated
+  2-Manifolds,” §3. Chen, “Programming of Finite Element Methods in MATLAB,” §§3–4.
+- mk_sbdf.h: Ascher, Ruuth and Wetton (1995), “Implicit-Explicit Methods for Time-Dependent Partial Differential
+  Equations,” pp. 801 and 803, equations (13) and (17).
+- mk_etdrk4.h: Cox and Matthews (2002), “Exponential Time Differencing for Stiff Systems.”
+  Kassam and Trefethen (2005), “Fourth-Order Time-Stepping for Stiff PDEs,” pp. 1219–1221 and 1224.
 - mk_ode.h: Dormand and Prince 1980, "A family of embedded Runge-Kutta formulae". Shampine and Reichelt 1997, "The
   MATLAB ODE suite" (ode23s). Hairer and Wanner 1996, "Solving Ordinary Differential Equations II" (the Robertson
   reference in the tests).
@@ -1925,7 +2327,7 @@ theirs.
   symmetric matrices"; George 1971, "Computer implementation of the finite element method" (the order reversed); George
   and Liu 1979, "An implementation of a pseudoperipheral node finder". Chow and Saad 1997, "Experimental study of ILU
   preconditioners for indefinite matrices" (|(L U)^-1 e| as the measure of an unstable factor).
-- mk_geom.h: Ericson 2005, "Real-Time Collision Detection", section 5.1.5 (closest point on a triangle). Woop, Benthin
+- mk_geom.h: Ericson 2005, "Real-Time Collision Detection", section 5.1.5 (closest point on a triangle) and section 5.1.9, pp. 148–151 (two segments). Woop, Benthin
   and Wald 2013, "Watertight ray/triangle intersection". Jeannerod, Louvet and Muller 2013, "Further analysis of Kahan's
   algorithm for the accurate computation of 2 x 2 determinants" (a*b - c*d). Möller and Trumbore 1997, "Fast, minimum
   storage ray-triangle intersection" (the strict edge test). Wald 2007, "On fast construction of SAH-based bounding
@@ -1972,6 +2374,9 @@ theirs.
   1930, "The viscosity of liquids". Williams, Landel and Ferry 1955, "The temperature dependence of relaxation mechanisms
   in amorphous polymers and other glass-forming liquids". Walther 1928, "The variation of viscosity with temperature";
   ASTM D341, "Viscosity-temperature equations and charts for liquid petroleum or hydrocarbon products".
+- mk_grav.h: 3rd CGPM 1901, Declaration 2 (standard gravity), as in the BIPM SI Brochure, 9th edition, Appendix 1.
+  NIMA 2000, "Department of Defense World Geodetic System 1984", TR8350.2, 3rd edition, Amendment 1 (the defining
+  constants, the normal potential and the normal gravity formula).
 - mk_dct.h: Makhoul 1980, "A fast cosine transform in one and two dimensions" (types II and III). Frigo and Johnson
   2005, "The design and implementation of FFTW3" (the definitions and their factors).
 - mk_poisson.h: Hockney 1965, "A fast direct solution of Poisson's equation using Fourier analysis".
@@ -1992,12 +2397,25 @@ theirs.
   equations in linear dispersive media with absorption for scattering and propagation of femtosecond electromagnetic
   pulses". Djordjević, Biljić, Likar-Smiljanić and Sarkar 2001, "Wideband frequency-domain characterization of FR-4
   and time-domain causality" (the wideband dielectric). Leontovich 1948 (the surface impedance of a good conductor).
+- mk_fdtd_auto.h and its parts: Yee 1966 (the phase of the staggered grid); Roden and Gedney 2000 (the absorbing layers'
+  grading); Farjadpour et al. 2006, "Improving accuracy by subpixel smoothing in the finite-difference time domain"
+  (the tangential permittivity at an interface); Barill et al. 2018, "Fast winding numbers for soups and clouds" (inside
+  a mesh, through mk_wind.h). Its tests: Hammerstad and Jensen 1980, "Accurate models for microstrip computer-aided
+  design"; Kirschning and Jansen 1982, "Accurate model for effective dielectric constant of microstrip with validity up
+  to millimetre-wave frequencies".
 - mk_nf2ff.h: Love 1901, "The integration of the equations of propagation of electric waves" (the closed-surface
   equivalence).
 - mk_mom.h: Rao, Wilton and Glisson 1982, "Electromagnetic scattering by surfaces of arbitrary shape" (the two-triangle
   current basis). Wilton et al. 2020 (the singular static potentials of a triangle). Mautz and Harrington 1977 (the
   combined field's uniqueness).
 - mk_mie.h: Mie 1908, "Beiträge zur Optik trüber Medien, speziell kolloidaler Metallösungen".
+- mk_mqs.h: the NIST Digital Library of Mathematical Functions, chapter 19 (K and E by the arithmetic-geometric mean:
+  19.8.1, 19.8.5, 19.8.6). Simpson, Lane, Immer and Youngquist, NASA/TM-2013-217919, "Simple analytic expressions for
+  the magnetic field of a circular current loop" (eqs. 12-14). Rosa and Grover 1912, "Formulas and tables for the
+  calculation of mutual and self-inductance", p. 6 (Maxwell's coaxial rings). Rosa 1908, "The self and mutual
+  inductances of linear conductors", pp. 305-306 (straight wires). Ruehli 1974, "Equivalent circuit models for
+  three-dimensional multiconductor systems" (partial inductances in a network). Carson 1926, "Wave propagation in
+  overhead wires with ground return", eqs. 27-31 (a wire over conducting ground, the uniform case of the form here).
 - mk_mom_layer.h and its parts: Rautio and Harrington 1987, "An electromagnetic time-harmonic analysis of shielded
   microstrip circuits". Itoh 1980, "Spectral domain immitance approach for dispersion characteristics of generalized
   printed transmission lines" (the layers' response). Rautio 1991, "A de-embedding algorithm for electromagnetics"
@@ -2015,6 +2433,25 @@ theirs.
 - mk_vfit.h and its parts: Gustavsen and Semlyen 1999, "Rational approximation of frequency domain responses by vector
   fitting". Gustavsen 2006, "Improving the pole relocating properties of vector fitting" (relaxed relocation).
   Grivet-Talocia 2004, "Passivity enforcement via perturbation of Hamiltonian matrices".
+- mk_mna.h: Ho, Ruehli and Brennan 1975, "The modified nodal approach to network analysis". Jahn, Margraf, Habchi and
+  Jacob, "Qucs technical papers" (sources, Newton tangents, charge and flux companions). Li and Liao 2022, "Stability of
+  variable-step BDF2 and BDF3 methods", arXiv:2201.00527. Shampine and Reichelt 1997, "The MATLAB ODE suite" (the scaled
+  error). Ferreira et al. 2015, "Comparative solutions of numerical oscillations in the trapezoidal method used by
+  EMTP-based programs" (two backward-Euler half steps at a switch). Its test: Rogers 1999, "Understanding buck power
+  stages in switchmode power supplies".
+- mk_sens.h: Jansen 1999, "Analysis of variance designs for model output" (total effects). Saltelli et al. 2010,
+  "Variance based sensitivity analysis of model output" (the design and the first-order estimator). L'Ecuyer, Nakayama,
+  Owen and Tuffin 2023, "Confidence intervals for randomized quasi-Monte Carlo estimators" (whole scrambles resampled).
+  Morris 1991, "Factorial sampling plans for preliminary computational experiments". Campolongo, Cariboni and Saltelli
+  2007, "An effective screening design for sensitivity analysis of large models" (the mean of the effects' sizes).
+- mk_conv.h: Roache 1994, "Perspective: a method for uniform reporting of grid refinement studies". Eça and Hoekstra
+  2014, "A procedure for the estimation of the numerical uncertainty of CFD calculations based on grid refinement
+  studies".
+- mk_change.h: Shewhart 1926, "Quality control charts". Kelly, Bechtold and Siemiginowska 2009, arXiv:0903.5315 (a
+  Gaussian process with an exponential correlation at uneven times). mk_change_sensor.h: Rapp, Dawson and Goyal 2019,
+  arXiv:1811.06856 (a rounded Gaussian reading's probability). mk_change_batch.h: Jackson et al. 2005, "An algorithm for
+  optimal partitioning of data on an interval"; Killick, Fearnhead and Eckley 2012, "Optimal detection of changepoints
+  with a linear computational cost".
 - mk_red.h: Neumaier 1974 (each lane's sum, through mk_rng.h); Knuth 1997, "The Art of Computer Programming", vol. 2,
   section 4.2.2 (the two-sum of the merges); Chan, Golub and LeVeque 1983 (the pairwise merge of means and variances).
 - mk_dd.h: Knuth 1997, "The Art of Computer Programming", vol. 2 (two-sum); Dekker 1971, "A floating-point technique for
@@ -2035,6 +2472,72 @@ The Joe–Kuo direction numbers retain their BSD notice in `mk_sobol.h`. In `mk_
 tables retain their BSD 3-clause notice and the Diallo–Worku tables retain their MIT notice.
 
 ## Changes
+
+1.31.0:
+- `mk_fdtd`: the field update is 2.4 to 3.7 times faster on one core and 1.4 to 2.0 times on 6 to 16 threads, with the
+  same field bytes. The `mk_fdtd` struct grew: rebuild every file that shares one.
+- `mk_mna.h`, new: lumped circuits by modified nodal analysis (DC, small-signal AC, trapezoidal and BDF2 steps with error
+  control and switch events), with charge and energy balances.
+- `mk_sens.h`, new: which inputs matter, by Sobol indices with intervals and by Morris screening. `mk_conv.h`, new: the
+  order of accuracy, the limit and an error band from three refinements.
+- `mk_change.h`, new, with its batch and sensor parts: changes of level, slope and spread in a stream or a record, and
+  readings that are stuck, clipped, repeated or missing, each with the chance of a false alarm.
+- `mk_trace.h`, new: streamlines and particles in a velocity given at grid nodes. `mk_sdf_sample_fields` samples several
+  fields at a point and finds the cell once, each value `mk_sdf_sample`'s bit for bit.
+- `mk_cut_clip_holes` and `mk_cut_loops_holes`: split points of one contour that are one point of the cap's plane
+  coordinates, rounded, are one vertex. A row of vertices within rounding under the plane was still refused.
+- `mk_mqs_ring_b` and `mk_mqs_coax_mutual`: within about 1/16 of a radius of the wire, 1 - k^2 is formed without the
+  subtraction that lost its digits there (the last digits change; nearer than 1e-8 radii both refused).
+  `mk_mqs_seg_mutual`: two segments that cross on a point of the outer integral's rule gave NaN, now their finite value.
+- No other old call's result changes. `mk_dist.h`, `mk_stats.h`, `mk_sobol.h`, `mk_krylov.h`, `mk_ode.h` and `mk_sdf.h`
+  compile without warnings under Clang's `-Wdouble-promotion`. Each new call and fix has planted faults its tests catch.
+- Tests: coarser grids in t_sdf, which takes a quarter of the time.
+
+1.30.0:
+- `mk_fdtd_auto.h`, new, with its geometry, grid and time parts: a graded Yee grid from a scene of boxes, extruded
+  polygons, closed triangle meshes and thin conducting sheets, with materials, sheet edges, poles, ports and probes; the
+  scattering matrix over a band to a given ring-down, and a refinement loop on its largest complex change.
+- `mk_mqs.h`, new: the near magnetic fields and inductances of thin wires, currents induced in a network of branches, a
+  conducting plane, layered ground; the complete elliptic integrals `mk_ellipke`.
+- `mk_cut_clip_holes` and `mk_cut_loops_holes`: split points of one contour that round onto one another are one vertex.
+  A mesh with vertices within rounding of the plane could be refused with `MK_CUT_CAP` although its section was plain.
+- `mk_onset_floor_score` refuses an infinite first level when the floor is to start there (`floor0` NaN); it took the
+  level as a floor that never recovered.
+- No other old call's result changes. `mk_quad.h` and `mk_wind.h` compile without warnings under Clang's
+  `-Wdouble-promotion`. Each new call and fix has planted faults its tests catch.
+- Tests: step and iteration caps in t_bdf, t_ode and t_amg, so that a broken method fails its rows in seconds; t_amg's
+  one-level row has 1600 unknowns in place of 4096.
+
+1.29.0:
+- `mk_onset.h`, new: speech onsets in a stream of frames, from a speech score or from frame energy over a tracked noise
+  floor. Its defaults are MADE UP.
+- `mk_closest_seg_seg` without output points finds the active endpoints first and evaluates only their projections,
+  about 13 times faster on short edge pairs; every result keeps its bits.
+- `mk_fem_init` reports a winding fault among the triangles before an out-of-range or repeated index as the first bad
+  element, as documented; it reported the later element before. Every call that succeeded before gives the same result.
+- No other old call's result changes. Each new call and fix has planted faults its tests catch.
+
+1.27.0:
+- Assemble triangle and tetrahedral stiffness and mass, including anisotropic diffusion on surfaces.
+- Integrate split systems with SBDF1 or SBDF2 and a supplied solver, or with ETDRK4 on a periodic grid.
+- Compute the smallest modes of a symmetric sparse pencil and reaction–diffusion growth on a continuous or discrete spectrum.
+
+1.26.0:
+- `mk_closest_seg_seg` finds the nearest points on two 3-D segments, including parallel segments and segments
+  reduced to points. It returns the squared distance and can also return the two parameters and points.
+- `mk_bvh_refit` updates the boxes of a triangle tree in place after its vertices move. It keeps the tree's
+  topology and allocations. A large deformation can make subsequent queries cheaper on a fresh tree.
+- `mk_mom_layer_matrix` rejects invalid slab data in a via-only impedance matrix when either harmonic limit is zero.
+
+1.25.0:
+- `mk_grav.h`, new: standard gravity (`MK_G0`, 9.80665 m/s^2 exactly) and WGS 84 normal gravity at a geodetic latitude
+  and ellipsoidal height, its surface gradient, and two fast forms generated from that field with their measured
+  errors: a surface quadratic in sin^2 of latitude (6.02e-8 m/s^2) and one constant over a band of heights at a site.
+- `mk_svd`: at its QR step limit it splits off couplings within rounding (2^-51) of equal singular values, where it
+  refused before; every call that returned before returns the same bits.
+- `mk_vfit_bands`: an all-pass section on conjugate poles at unit gain is found lossless, its rounding test scaled by
+  the size of the residue terms that cancel, where a fixed scale misjudged such sections before.
+- No other old call's result changes. Each new call and fix has planted faults its tests catch.
 
 1.24.0:
 - `mk_graft.h`: `mk_mtet_snap`, marching tetrahedra at exact linear crossings (`snap` 0) or with each crossing near a

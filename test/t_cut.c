@@ -117,7 +117,8 @@ static double capoff(const mk_cut_out *o, const double *N)
     }
     return w;
 }
-/* Every new vertex from its input edge and fraction, including the legacy edge margin. */
+/* Every new vertex from its input edge and fraction, including the legacy edge margin. (Without the margin a fraction
+   can round to an end of its edge.) */
 static int check_sources(const mk_cut_out *o, const double *VV, const int *TT, int ntt, int legacy, int *nnew)
 {
     int64_t *e = malloc(sizeof *e * 3 * (size_t)ntt);
@@ -129,7 +130,7 @@ static int check_sources(const mk_cut_out *o, const double *VV, const int *TT, i
         const int a = o->src[2 * i], b = o->src[2 * i + 1];
         const double t = o->frac[i];
         const int64_t key = (int64_t)(a < b ? a : b) * o->nv0 + (a < b ? b : a);
-        const int fraction = legacy ? t >= 0.001 && t <= 0.999 : t > 0 && t < 1;
+        const int fraction = legacy ? t >= 0.001 && t <= 0.999 : t >= 0 && t <= 1;
         if (a < 0 || b < 0 || a >= o->nv0 || b >= o->nv0 || !bsearch(&key, e, 3 * (size_t)ntt, sizeof *e, cmp64) || !fraction) { ok = 0; continue; }
         for (int j = 0; j < 3; j++) if (VV[3 * a + j] + t * (VV[3 * b + j] - VV[3 * a + j]) != o->V[3 * (o->nv0 + i) + j]) ok = 0;
     }
@@ -488,6 +489,21 @@ static void hole_rows(void)
         const double a = 32;
         const cap_sample points[] = {{0,0,0},{2,0,1},{4,0,0}};
         check_hole_cut("box enclosing a separate cavity wall", &m, 0, 1, p, z, &opt, 2, 2, 1, &a, 104, points, 3);
+        /* the cavity's middle row of vertices 2^-60 above the plane: its walls' split points come in pairs that round
+           onto one another, one vertex each. The defaults' snap, as a caller passes it */
+        mk_cut_opts def;
+        mk_cut_defaults(&def, 1);
+        const double mid[] = {0,0,0}, seed[] = {2,0,0};
+        for (int v = 0; v < m.nv; v++)
+            if (fabs(m.V[3*v]) <= 1 && fabs(m.V[3*v+1]) <= 1 && m.V[3*v+2] == 0) m.V[3*v+2] = 0x1p-60;
+        check_hole_cut("cavity with a row of vertices 2^-60 off the plane, clipped", &m, 0, 1, mid, z, &def, 2, 2, 1, &a, 104, points, 3);
+        check_hole_cut("cavity with a row of vertices 2^-60 off the plane, selected", &m, 1, 1, seed, z, &def, 2, 2, 1, &a, 104, points, 3);
+        /* the row below the plane: the pairs differ by 2^-61 in one coordinate, and are one point of the cap's coordinates
+           (taken from P, rounded) */
+        const double side[] = {1.5,0.25,0};
+        for (int v = 0; v < m.nv; v++) if (m.V[3*v+2] == 0x1p-60) m.V[3*v+2] = -0x1p-60;
+        check_hole_cut("cavity with a row of vertices 2^-60 under the plane, clipped", &m, 0, 1, side, z, &def, 2, 2, 1, &a, 104, points, 3);
+        check_hole_cut("cavity with a row of vertices 2^-60 under the plane, selected", &m, 1, 1, side, z, &def, 2, 2, 1, &a, 104, points, 3);
         tm_free(&m);
     }
 }

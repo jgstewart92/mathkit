@@ -181,5 +181,20 @@ int main(void)
         CHECK(mk_svd(b, 2, 3, NULL, s, NULL) == -1 && mk_svd(c, 3, 2, NULL, s, NULL) == -1, "a NaN or infinite entry: refused (-1)");
     }
     range_rows();
+    {
+        /* The columns are orthogonal and have the same norm in exact arithmetic. */
+        const double x = 0x1.8407e10e01e3fp-1, y = 0x1.8271ea3a23c67p+0;
+        const double z = -0x1.644318787bb12p-1, w = 0x1.d8ad56401e069p-3;
+        const double input[] = {x, -y, z, -w, y, x, w, z};
+        const double value = hypot(hypot(x, y), hypot(z, w));
+        double a[8], u[8], sv[2], vt[4], rec = HUGE_VAL, ou = HUGE_VAL, ov = HUGE_VAL;
+        memcpy(a, input, sizeof a);
+        int steps = mk_svd(a, 4, 2, u, sv, vt);
+        if (steps >= 0) quality(input, 4, 2, u, sv, vt, &rec, &ou, &ov);
+        CHECK(steps >= 0 && descending(sv, 2) && fabs(sv[0] - value) <= 4 * DBL_EPSILON * value &&
+              fabs(sv[1] - value) <= 4 * DBL_EPSILON * value && rec < 4 && ou < 4 && ov < 4,
+              "equal singular values of orthogonal columns, 4 x 2, steps %d, reconstruction %.2f, U %.2f, V %.2f",
+              steps, rec, ou, ov);
+    }
     return wrong;
 }

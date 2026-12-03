@@ -1,7 +1,7 @@
 /* mk_edt.h: the distance transform against brute force (every source tried at every point) on grids of one, two and three
    dimensions with no source to all sources, its bytes against the same method written out here, the one-line form on its
    own, the labels against the nearest sources, the signed form against a ball's distance, and the refusals. The same
-   bytes at any thread count: t_par. The card's bytes (bk_edt3) are compared outside these tests, on the card. */
+   bytes at any thread count: t_par. The cards' own bytes are compared outside these tests. */
 #include "../include/mk_edt.h"
 #include "t.h"
 #include <limits.h>

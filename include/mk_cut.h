@@ -41,8 +41,9 @@
    holes. A P in a bore selects the material around it. A P on the boundary has no selection. The outside contour must
    fit rmax. Shift and step work as in mk_cut_loops. Each filled region has one constrained Delaunay cap on its own
    boundary vertices. capk names its outer loop; all bounding loops report the joined regions in side. These calls
-   keep the original vertices and use unclamped edge intersections. An exactly incident vertex retains its index and
-   is listed in snapped. A coplanar surface face belongs to the nonpositive side. Tangency alone gives MK_CUT_NOLOOP.
+   keep the original vertices and use unclamped edge intersections (frac can round to 0 or 1 beside a vertex within
+   rounding of the plane; a contour's consecutive intersections at one point of the cap's plane coordinates, rounded, are
+   one new vertex, with the first one's src and frac). An exactly incident vertex retains its index and is listed in snapped. A coplanar surface face belongs to the nonpositive side. Tangency alone gives MK_CUT_NOLOOP.
    Touching or crossing contours and projected coordinates requiring more than 500 common-grid bits give MK_CUT_CAP.
    An unrepresentable constrained cap also gives MK_CUT_CAP. Each piece must pass mk_bvh_crossings or the call gives
    MK_CUT_SPLIT, including near-coplanar pairs the binary64 crossing test counts. mk_cut_probe_loop reports the
@@ -690,6 +691,16 @@ static inline mk_poly2_z mk_cut_integer_(double x, int e)
 #endif
     return z;
 }
+/* vertices x and y of cut k at one point of the cap's plane coordinates, which are taken from Pc and rounded */
+static inline int mk_cut_one_(const mk_cut_out *o, int k, const double *u, const double *w, int x, int y)
+{
+    double a[3], b[3];
+    for (int j = 0; j < 3; j++) a[j] = o->V[3 * (size_t)x + j] - o->Pc[3 * k + j], b[j] = o->V[3 * (size_t)y + j] - o->Pc[3 * k + j];
+#if defined(MK_MUTATE) && MK_MUTATE == 2891 /* only points with the same three coordinates */
+    if (memcmp(o->V + 3 * (size_t)x, o->V + 3 * (size_t)y, 3 * sizeof *o->V)) return 0;
+#endif
+    return mk_cut_dot_(a, u) == mk_cut_dot_(b, u) && mk_cut_dot_(a, w) == mk_cut_dot_(b, w);
+}
 static inline int mk_cut_cap_holes_(mk_cut_out *o, int root, const int *owner, const int *base,
                                    const int *lv, const double *N, int flip)
 {
@@ -1020,6 +1031,11 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
     o->nv = o->nv0 = nv;
     loopbase[0] = 0;
     for (int l = 0; l < nloop; l++) loopbase[l + 1] = loopbase[l] + nlt[l], o->loopn[l] = nlt[l];
+#if defined(MK_MUTATE) && MK_MUTATE == 2887
+    const int weld = 0; /* 2887: split points that round onto one another stay apart */
+#else
+    const int weld = holes;
+#endif
     /* each loop's vertices: step i's exit edge is the edge it shares with step i + 1 */
     for (int l = 0; l < nloop; l++) {
         const int k = o->loopk[l];
@@ -1029,6 +1045,8 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
         double scaled[3];
         n = mk_cut_scaled_normal_(n, scaled);
 #endif
+        double nzc[3], uc[3], wc[3];
+        if (holes) mk_cut_basis_(N + 3 * k, nzc, uc, wc);
         for (int i = 0; i < nlt[l]; i++) {
             const int t = lt[l][i], tn = lt[l][(i + 1) % nlt[l]];
             int e = 0;
@@ -1056,6 +1074,13 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             }
             const double tt = mk_cut_edge_(V, dd, &x, &y, holes);
             for (int j = 0; j < 3; j++) o->V[3 * o->nv + j] = V[3 * x + j] + tt * (V[3 * y + j] - V[3 * x + j]);
+            /* holes: a split point that rounds onto the loop's previous split point, in space or in the cap's coordinates, is
+               that vertex (the triangle between them keeps no corner piece; two indices at one point would leave a
+               zero-length contour edge for the cap) */
+            if (weld && i > 0) {
+                const int pv = lv[loopbase[l] + i - 1];
+                if (pv >= nv && mk_cut_one_(o, k, uc, wc, pv, o->nv)) { lv[loopbase[l] + i] = pv; continue; }
+            }
             const int q = o->nv - nv;
             o->src[2 * q] = x, o->src[2 * q + 1] = y;
 #if defined(MK_MUTATE) && MK_MUTATE == 437
@@ -1064,6 +1089,15 @@ static inline int mk_cut_run_(const double *V, int nv, const int *T, int nt, int
             o->frac[q] = tt;
 #endif
             lv[loopbase[l] + i] = o->nv++;
+        }
+        /* and the loop's last split vertex onto its first, when it was the last one made */
+        int *lp = lv + loopbase[l];
+        const int last = lp[nlt[l] - 1], first = lp[0];
+        if (weld && last != first && last >= nv && first >= nv && last == o->nv - 1) {
+            if (mk_cut_one_(o, k, uc, wc, first, last)) {
+                for (int i = nlt[l] - 1; i > 0 && lp[i] == last; i--) lp[i] = first;
+                o->nv--;
+            }
         }
     }
     free(mark), mark = NULL;

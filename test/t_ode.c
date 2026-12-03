@@ -200,8 +200,8 @@ int main(void)
         double lworst = 0;
         for (int k = 2; k <= 50; k++) {
             double y = 0, h = 1.0 / k, w[MK_DOPRI_WORK(1)], y2 = 0, h2 = 1.0 / k;
-            mk_dopri_ctl c = {.rtol = 1e-6, .atol = 1e-9, .hmax = 1.0 / k};
-            mk_stiff_ctl s = {.rtol = 1e-6, .atol = 1e-9, .hmax = 1.0 / k, .autonomous = 1};
+            mk_dopri_ctl c = {.rtol = 1e-6, .atol = 1e-9, .hmax = 1.0 / k, .maxsteps = 1000}; /* k steps do; a broken one stops here */
+            mk_stiff_ctl s = {.rtol = 1e-6, .atol = 1e-9, .hmax = 1.0 / k, .autonomous = 1, .maxsteps = 1000};
             int r = mk_dopri(one, NULL, 1, 0.0, &y, 1.0, &h, w, &c), r2 = mk_ode23s(one, NULL, NULL, 1, 0.0, &y2, 1.0, &h2, &s);
             if (r || r2) lbad++;
             lworst = fmax(lworst, fmax(fabs(y - 1), fabs(y2 - 1)));

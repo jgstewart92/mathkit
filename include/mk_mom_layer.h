@@ -192,6 +192,12 @@ static inline int mk_mom_layer_matrix(const mk_mom_layer *b,double hz,int mx,int
     int lx=4*b->nx, ly=4*b->ny, q=2*b->n-1, ng=0, success=0, planar=0;
     size_t mw=mk_mom_layer_mode_work(b->n);
     if (!mw || !mk_zlin_shape_(q,q) || (size_t)lx>SIZE_MAX/(size_t)ly) return 0;
+    /* A via-only expansion with one zero harmonic limit never calls the modal solver. */
+#if !defined(MK_MUTATE) || MK_MUTATE != 2699
+    for (int p=0;p<b->n;++p)
+        if (!(b->h[p]>0.0) || !isfinite(b->h[p]) || !mk_net_finite_(b->er[p]) ||
+            b->er[p]==0.0 || cimag(b->er[p])>0.0) return 0;
+#endif
     size_t points=(size_t)lx*ly, qq=(size_t)q*q;
     mk_fftm px={0},py={0};
     mk_mom_layer_group_ *g=malloc((size_t)nb*sizeof *g);

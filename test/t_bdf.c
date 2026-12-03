@@ -7,6 +7,9 @@
 #include "../include/mk_bdf.h"
 #include "t.h"
 
+/* the defaults with a cap on the steps of one call: the rows below take under 5000, and a broken step control runs to
+   the default 10 million in each of a thousand calls */
+static void opts(mk_bdf_opts *o) { mk_bdf_defaults(o), o->maxsteps = 20000; }
 /* y' = -1e6 (y - sin t) + cos t: y = sin t from y(0) = 0 (Prothero and Robinson's test) */
 static void pr_f(double t, const double *y, double *dy, void *c) { (void)c; dy[0] = -1e6 * (y[0] - sin(t)) + cos(t); }
 static void pr_j(double t, const double *y, double *J, void *c) { (void)t, (void)y, (void)c; J[0] = -1e6; }
@@ -178,7 +181,7 @@ static int run_prob(const prob *p, double rtol, double *y, mk_bdf_stats *st)
 {
     double a = p->atol > 0 ? p->atol : p->atol < 0 ? -p->atol * rtol : rtol;
     mk_bdf_opts o;
-    mk_bdf_defaults(&o);
+    opts(&o);
     o.rtol = rtol, o.atol = a, o.maxsteps = 200000;
     for (int i = 0; i < p->n; i++) y[i] = p->y0[i];
     return mk_bdf(p->f, p->jac, NULL, p->n, 0, y, p->t1, &o, st);
@@ -194,7 +197,7 @@ static void unit_j_(double t, const double *y, double *j, void *ctx) { (void)t, 
 static void landing_rows(void)
 {
     mk_bdf_opts o;
-    mk_bdf_defaults(&o);
+    opts(&o);
     o.h0 = o.hmax = 1, o.rtol = 1e-13, o.atol = 1e-13;
     double y = 0;
     mk_bdf_state s;
@@ -202,7 +205,7 @@ static void landing_rows(void)
     if (!r) r = mk_bdf_run(&s, 1 + 5e-13, &y);
     CHECK(r == 0 && s.hlast <= o.hmax, "y' = 1 from 0 to 1 + 5e-13 with h0 = hmax = 1: %d, the last step %.17g, not past hmax", r, s.hlast);
     mk_bdf_free(&s);
-    mk_bdf_defaults(&o);
+    opts(&o);
     o.h0 = 1, o.rtol = 1e-13, o.atol = 1e-13;
     const double t1 = 1 + 5e-13;
     y = 0;
@@ -220,7 +223,7 @@ int main(void)
         int bad = 0;
         for (int e = 0; e < 4; e++) {
             const double rtol = pow(10.0, -4 - 2 * e);
-            mk_bdf_defaults(&o);
+            opts(&o);
             o.rtol = rtol, o.atol = rtol, o.maxsteps = 200000;
             double y = 0;
             mk_bdf_stats st = {0};
@@ -237,7 +240,7 @@ int main(void)
         int bad = 0;
         for (int e = 0; e < 3; e++) {
             const double rtol = pow(10.0, -5 - 2 * e);
-            mk_bdf_defaults(&o);
+            opts(&o);
             o.rtol = rtol, o.atol = rtol;
             mk_bdf_state s;
             double y0[2] = {2, 0}, y[2], ex[2], yd[2];
@@ -276,7 +279,7 @@ int main(void)
         long most = 0;
         double worst = 0;
         for (int q = 0; q < 2; q++) {
-            mk_bdf_defaults(&o);
+            opts(&o);
             o.rtol = 1e-6, o.atol = q ? 1e-3 : 0.1, o.maxsteps = 100000;
             double y[2] = {1e-8, 1e5};
             mk_bdf_stats st = {0};
@@ -332,7 +335,7 @@ int main(void)
         int bad = 0;
         long st2[2];
         for (int q = 0; q < 2; q++) {
-            mk_bdf_defaults(&o);
+            opts(&o);
             o.rtol = o.atol = rt[q], o.maxsteps = 200000;
             double y[2] = {2, 0};
             mk_bdf_stats st = {0};
@@ -344,7 +347,7 @@ int main(void)
     }
     { /* Van der Pol at mu 1e6 (eps 1e-12): the period against (3 - 2 ln 2) + 3 a eps^(2/3), a = 2.338107 */
         vdp_eps = 1e-12;
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.rtol = 1e-8, o.atol = 1e-8, o.past = 1, o.maxsteps = 1000000;
         mk_bdf_state s;
         double y0[2] = {2, 0}, y[2], cross[2];
@@ -382,7 +385,7 @@ int main(void)
             }
             hs[b] = lo;
             for (int q = 0; q < 2; q++) {
-                mk_bdf_defaults(&o);
+                opts(&o);
                 o.rtol = 1e-6, o.atol = 1e-9, o.ndf = !b, o.h0 = (q ? 1.05 : 0.95) * lo, o.maxsteps = 1;
                 mk_bdf_state s;
                 double y0 = 1, y;
@@ -395,7 +398,7 @@ int main(void)
         CHECK(!bad, "the error estimate's constant: a first step of 0.95 h* passes and one of 1.05 h* fails (h* %.6g for NDF1, %.6g for BDF1)", hs[0], hs[1]);
     }
     { /* the first step from y'' (BDF1's error): on y' = -y from 1, h = 1 / (1.25 sqrt(0.5 |y''| / sc)) */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.maxsteps = 1;
         mk_bdf_state s;
         double y0 = 1, y;
@@ -406,7 +409,7 @@ int main(void)
         mk_bdf_free(&s);
     }
     { /* h0 is the first step tried; hmax bounds every step */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.h0 = 1e-3, o.maxsteps = 1;
         mk_bdf_state s;
         double y0 = 1, y;
@@ -414,7 +417,7 @@ int main(void)
         mk_bdf_run(&s, 1, &y);
         const double h1 = s.hlast;
         mk_bdf_free(&s);
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.hmax = 0.01, o.past = 1;
         bad += mk_bdf_init(&s, dec_f, dec_j, NULL, 1, 0, &y0, &o) != 0;
         double hbig = 0;
@@ -428,7 +431,7 @@ int main(void)
     }
     { /* runs in pieces: 1000 pieces stopping at each end give the one-call answer within the tolerance; stepping past
          the ends gives the one-call state bit for bit */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.rtol = 1e-8, o.atol = 1e-8;
         double ya[2] = {2, 0}, yb[2], ex[2];
         mk_bdf_stats sa = {0};
@@ -453,7 +456,7 @@ int main(void)
         mk_bdf_free(&s), mk_bdf_free(&sp), mk_bdf_free(&s1);
     }
     { /* with past, a time before the integrator's last step is refused; one inside it is the polynomial */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.past = 1;
         mk_bdf_state s;
         double y0[2] = {2, 0}, y[2], ex[2];
@@ -469,7 +472,7 @@ int main(void)
         mk_bdf_free(&s);
     }
     { /* a reset gives a fresh start: the same bits as a new integrator */
-        mk_bdf_defaults(&o);
+        opts(&o);
         mk_bdf_state s, s2;
         double y0[3] = {1, 0, 0}, ya[3], yb[3];
         int bad = mk_bdf_init(&s, rober_f, rober_j, NULL, 3, 0, y0, &o) != 0;
@@ -484,7 +487,7 @@ int main(void)
         mk_bdf_free(&s), mk_bdf_free(&s2);
     }
     { /* per-component atol: the second component 1e-10 of the first */
-        mk_bdf_defaults(&o);
+        opts(&o);
         const double av[2] = {1e-12, 1e-22};
         o.rtol = 1e-6, o.atolv = av;
         double ya[2] = {1, 1e-10}, yb[2] = {1, 1e-10};
@@ -495,7 +498,7 @@ int main(void)
         CHECK(!bad && ea < 1e-4 && eb > 10 * ea, "atolv (1e-12, 1e-22): the small component's relative error %.2g; with atol 1e-12 for both %.2g", ea, eb);
     }
     { /* the order rises to 5 on a smooth solution; the Jacobian is kept across steps */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.rtol = 1e-10, o.atol = 1e-10;
         mk_bdf_state s;
         double y0[2] = {2, 0}, y[2];
@@ -527,7 +530,7 @@ int main(void)
          (rate 0.055 at order 5), which asks for a new one, and one iteration is not taken as enough there (that
          error, amplified by the predictor, froze the step at 0.003: 747 steps). MADE UP bounds, 1.2 and 2 times
          what was measured (133 steps, 7 Newton failures) */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.rtol = 1e-6, o.atol = 1e-6;
         double y = 1;
         mk_bdf_stats st = {0};
@@ -537,7 +540,7 @@ int main(void)
     }
     { /* against mk_ode23s on Robertson to 40 at the same tolerance */
         double ya[3] = {1, 0, 0}, yb[3] = {1, 0, 0}, h = 0;
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.rtol = 1e-7, o.atol = 1e-12;
         mk_bdf_stats st = {0};
         mk_stiff_ctl c = {1e-7, 1e-12, 0, 1, 0, 0, 0, 0, 0, 200000};
@@ -549,7 +552,7 @@ int main(void)
          error constant (Shampine and Reichelt: steps 26 % longer) in at most 0.85 of the BDF's steps */
         double ya[8], yb[8];
         mk_bdf_stats sa = {0}, sb = {0};
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.rtol = 1e-8, o.atol = 1e-12, o.maxorder = 2, o.ndf = 1;
         for (int i = 0; i < 8; i++) ya[i] = yb[i] = P[2].y0[i];
         int bad = mk_bdf(hires_f, hires_j, NULL, 8, 0, ya, P[2].t1, &o, &sa) != 0;
@@ -560,7 +563,7 @@ int main(void)
     }
     { /* failures: f NaN past t 1 (-1, the integrator stopped short of 1 with y its state there); maxsteps; a NaN
          in one component of f at the start (-1 before any step) */
-        mk_bdf_defaults(&o);
+        opts(&o);
         mk_bdf_state s;
         double y0 = 0, y = 0;
         int bad = mk_bdf_init(&s, sq_f, sq_j, NULL, 1, 0, &y0, &o) != 0;
@@ -575,7 +578,7 @@ int main(void)
         const long acc = s.st.accepted;
         const int same = yr[0] == s.y[0] && yr[2] == s.y[2];
         mk_bdf_free(&s);
-        mk_bdf_defaults(&o);
+        opts(&o);
         double yn[2] = {1, 1};
         nan_calls = 0;
         const int rn = mk_bdf(nan0_f, NULL, NULL, 2, 0, yn, 1, &o, NULL);
@@ -589,7 +592,7 @@ int main(void)
         const double avbad[2] = {1e-9, -1};
         mk_bdf_state s;
         int r[16], k = 0;
-        mk_bdf_defaults(&o);
+        opts(&o);
         r[k++] = mk_bdf_init(&s, lin_f, NULL, NULL, -1, 0, y0, &o), mk_bdf_free(&s);
         r[k++] = mk_bdf_init(&s, lin_f, NULL, NULL, 46341, 0, y0, &o), mk_bdf_free(&s);
         r[k++] = mk_bdf_init(&s, lin_f, NULL, NULL, 2, NAN, y0, &o), mk_bdf_free(&s);
@@ -625,7 +628,7 @@ int main(void)
         long acc[5];
         for (int c = 0; c < 5; c++) {
             const double t0 = c == 4 ? 0 : 1700000000.0, h = c == 2 || c == 3 ? 21 * u : 21.4 * u, sp = c == 3 ? 0x1p-10 : 2100 * u;
-            mk_bdf_defaults(&o);
+            opts(&o);
             o.h0 = o.hmax = h, o.past = c == 1, o.rtol = o.atol = 1e-10, o.maxsteps = 15000;
             mk_bdf_state s;
             double y0 = 0, y = -314;
@@ -640,7 +643,7 @@ int main(void)
               got[0], got[1], want[0], acc[0], got[2], r[3], got[3], got[4]);
     }
     { /* hmax at the landing: h0 = hmax = 1 from 0 to 1.0625 takes two steps of 0.53125, not one of 1.0625 */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.h0 = o.hmax = 1;
         mk_bdf_state s;
         double y0 = 0, y = 0;
@@ -657,7 +660,7 @@ int main(void)
         long lus[2];
         for (int q = 0; q < 2; q++) {
             const double piece = q ? 0.7 : 0.1;
-            mk_bdf_defaults(&o);
+            opts(&o);
             o.h0 = o.hmax = piece / 8;
             mk_bdf_state s;
             double y0 = 1, y;
@@ -676,7 +679,7 @@ int main(void)
     }
     { /* what y gets on -1: a refused request (a NaN t1, t1 behind the integrator, with past one before its last step)
          leaves it untouched; a failure (maxsteps run out) gives the last accepted state */
-        mk_bdf_defaults(&o);
+        opts(&o);
         mk_bdf_state s, sp;
         double y0[2] = {2, 0}, y[2];
         int bad = mk_bdf_init(&s, lin_f, lin_j, NULL, 2, 0, y0, &o) != 0;
@@ -690,7 +693,7 @@ int main(void)
         y[0] = y[1] = -315;
         const int rp = mk_bdf_run(&sp, sp.tlast - 0.5 * sp.hlast, y), up = y[0] == -315 && y[1] == -315;
         mk_bdf_free(&s), mk_bdf_free(&sp);
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.maxsteps = 10;
         double yr[3] = {1, 0, 0};
         bad += mk_bdf_init(&s, rober_f, rober_j, NULL, 3, 0, yr, &o) != 0;
@@ -702,7 +705,7 @@ int main(void)
     }
     { /* atol 0 (relative error alone) on a component at 0 that f moves: no scale for the first step, -1 before it
          with y the start; atol 1e-10 runs */
-        mk_bdf_defaults(&o);
+        opts(&o);
         o.atol = 0, o.h0 = o.hmax = 0.01;
         double ya = 0, yb = 0;
         mk_bdf_stats sa = {0}, sb = {0};

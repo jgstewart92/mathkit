@@ -182,8 +182,42 @@ static void via(void)
     bound("via-pair inductance refinement ratio",ok?delta/(c-b):HUGE_VAL,0.5);
 }
 
+static void via_material(void)
+{
+    double h[2]={0.001,0.002};
+    double complex er[2]={1.0,2.0},z;
+    const unsigned char occupied[2]={1,0};
+    mk_mom_layer b={1,1,1,0.01,0.01,h,er,NULL,occupied,NULL};
+    const mk_mom_layer_edge e={MK_MOM_LAYER_Z,0,0,0};
+    int errors=0;
+    for (int mx=0;mx<=1;++mx) {
+        int my=1-mx;
+        b.n=1;
+        h[0]=0.001;
+        errors+=!mk_mom_layer_matrix(&b,1e9,mx,my,&e,1,&z) || z!=0.0;
+        h[0]=(double)NAN;
+        errors+=mk_mom_layer_matrix(&b,1e9,mx,my,&e,1,&z)!=0;
+        h[0]=0.001;
+        b.n=2;
+        const double thickness[]={-0.001,0.0,HUGE_VAL};
+        for (size_t i=0;i<sizeof thickness/sizeof *thickness;++i) {
+            h[1]=thickness[i];
+            errors+=mk_mom_layer_matrix(&b,1e9,mx,my,&e,1,&z)!=0;
+        }
+        h[1]=0.002;
+        const double complex material[]={0.0,HUGE_VAL,(double)NAN,1.0+0.1*(double complex)I};
+        for (size_t i=0;i<sizeof material/sizeof *material;++i) {
+            er[1]=material[i];
+            errors+=mk_mom_layer_matrix(&b,1e9,mx,my,&e,1,&z)!=0;
+        }
+        er[1]=2.0;
+    }
+    bound("via-only matrix validates every slab at a zero harmonic limit",(double)errors,0);
+}
+
 int main(void)
 {
     direct(); mesh(); media(); network(); via();
+    via_material();
     return failures;
 }

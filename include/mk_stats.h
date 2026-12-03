@@ -15,7 +15,7 @@
 /* the k-th smallest (0-based) of a[n], in O(n) on average; a is partly reordered (Hoare's selection) */
 static inline double mk_select(double *a, long n, long k)
 {
-    if (n <= 0 || k < 0 || k >= n) return NAN;
+    if (n <= 0 || k < 0 || k >= n) return (double)NAN;
     long lo = 0, hi = n - 1;
     while (lo < hi) {
         double piv = a[lo + (hi - lo) / 2];
@@ -33,7 +33,7 @@ static inline double mk_select(double *a, long n, long k)
 }
 static inline double mk_median(double *a, long n)
 {
-    if (n <= 0) return NAN;
+    if (n <= 0) return (double)NAN;
     double hi = mk_select(a, n, n / 2);
 #if defined(MK_MUTATE) && MK_MUTATE == 61
     return hi; /* planted fault: the upper middle value for an even count */
@@ -50,13 +50,13 @@ static inline double mk_median(double *a, long n)
    Multiply by 1.4826 in the caller when a normal-distribution scale estimate is wanted. */
 static inline double mk_mad(const double *x, long n, double *work)
 {
-    if (!x || !work || n < 1 || x == work) return NAN;
+    if (!x || !work || n < 1 || x == work) return (double)NAN;
     for (long i = 0; i < n; i++) {
         if (!isfinite(x[i])) {
 #if defined(MK_MUTATE) && MK_MUTATE == 1111
             return 0; /* planted fault: a non-finite sample accepted */
 #else
-            return NAN;
+            return (double)NAN;
 #endif
         }
         work[i] = x[i];
@@ -203,14 +203,14 @@ static inline int mk_perm_absdev(const double *x, const int *group, const int *s
 static inline double mk_perm_mean_diff(const double *x, const int *group, const int *stratum, long n, void *ctx)
 {
     (void)ctx;
-    if (!x || !group || !stratum || n < 2) return NAN;
-    for (long i = 0; i < n; i++) if (!isfinite(x[i]) || (group[i] != 0 && group[i] != 1)) return NAN;
+    if (!x || !group || !stratum || n < 2) return (double)NAN;
+    for (long i = 0; i < n; i++) if (!isfinite(x[i]) || (group[i] != 0 && group[i] != 1)) return (double)NAN;
     double total = 0;
     for (long i = 0; i < n; i++) if (mk_perm_first_(stratum, i)) {
         double sum[2] = {0, 0};
         long count[2] = {0, 0};
         for (long j = 0; j < n; j++) if (stratum[j] == stratum[i]) sum[group[j]] += x[j], count[group[j]]++;
-        if (!count[0] || !count[1] || !isfinite(sum[0]) || !isfinite(sum[1])) return NAN;
+        if (!count[0] || !count[1] || !isfinite(sum[0]) || !isfinite(sum[1])) return (double)NAN;
 #if defined(MK_MUTATE) && MK_MUTATE == 1119
         total += sum[1] / count[1] - sum[0] / count[0]; /* planted fault: reverse the contrast */
 #else
@@ -228,7 +228,7 @@ static inline int mk_cmp_double(const void *x, const void *y)
 /* the q-quantile of sorted s[n], type 7; NaN for n < 1 or q outside [0, 1] */
 static inline double mk_quantile_sorted(const double *s, long n, double q)
 {
-    if (n <= 0 || !(q >= 0 && q <= 1)) return NAN;
+    if (n <= 0 || !(q >= 0 && q <= 1)) return (double)NAN;
 #if defined(MK_MUTATE) && MK_MUTATE == 62
     double h = n * q; /* planted fault: n q for (n - 1) q */
 #else
@@ -246,7 +246,7 @@ static inline double mk_quantile_sorted(const double *s, long n, double q)
 /* sorts a in place, then mk_quantile_sorted */
 static inline double mk_quantile(double *a, long n, double q)
 {
-    if (n <= 0) return NAN;
+    if (n <= 0) return (double)NAN;
     qsort(a, (size_t)n, sizeof *a, mk_cmp_double);
     return mk_quantile_sorted(a, n, q);
 }
@@ -256,7 +256,7 @@ static inline double mk_quantile(double *a, long n, double q)
    is the true mean. An infinite value makes the mean NaN from the next value on (at once if it comes first; a plain
    mean reads inf), and the variance NaN. */
 typedef struct { long n; double mean, m2, min, max, shift, smean; } mk_welford;
-static inline void mk_welford_init(mk_welford *w) { *w = (mk_welford){0, 0, 0, INFINITY, -INFINITY, 0, 0}; }
+static inline void mk_welford_init(mk_welford *w) { *w = (mk_welford){0, 0, 0, (double)INFINITY, (double)-INFINITY, 0, 0}; }
 static inline void mk_welford_add(mk_welford *w, double x)
 {
 #if !(defined(MK_MUTATE) && MK_MUTATE == 64) /* planted fault 64: no shift */
@@ -270,7 +270,7 @@ static inline void mk_welford_add(mk_welford *w, double x)
     if (isfinite(x) && isfinite(w->mean) && (!isfinite(y) || !isfinite(d))) {
 #endif
         w->mean = (1 - 1.0 / w->n) * w->mean + x / w->n;
-        w->shift = 0, w->smean = w->mean, w->m2 = INFINITY;
+        w->shift = 0, w->smean = w->mean, w->m2 = (double)INFINITY;
     } else {
         w->smean += d / w->n;
         w->m2 += d * (y - w->smean);
@@ -287,7 +287,7 @@ static inline void mk_welford_merge(mk_welford *a, const mk_welford *b)
     double n = (double)a->n + (double)b->n, d = ((b->shift - a->shift) + b->smean) - a->smean;
     if (!isfinite(d) && isfinite(a->mean) && isfinite(b->mean)) {
         a->mean = a->mean * ((double)a->n / n) + b->mean * ((double)b->n / n);
-        a->shift = 0, a->smean = a->mean, a->m2 = INFINITY;
+        a->shift = 0, a->smean = a->mean, a->m2 = (double)INFINITY;
         a->n += b->n;
         a->min = fmin(a->min, b->min), a->max = fmax(a->max, b->max);
         return;
