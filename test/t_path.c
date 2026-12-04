@@ -744,7 +744,7 @@ int main(void)
         for (int nx = 1; nx <= 12; nx++)
             for (int ny = nx; nx * ny <= 12; ny++) {
                 const int N = nx * ny;
-                unsigned char w[12] = {0}, wt[12] = {0};
+                static unsigned char w[12], wt[12]; /* static: gcc 16 at -O3 -march=x86-64-v3 took the = {0} ones for uninitialized */
                 for (long pat = 0; pat < 1L << N; pat++) {
                     for (int c = 0; c < N; c++) w[c] = (unsigned char)((pat >> c) & 1), wt[(c % nx) * ny + c / nx] = w[c];
                     for (int ir = 0; ir < 4; ir++)

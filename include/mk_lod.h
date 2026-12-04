@@ -190,4 +190,63 @@ static inline int mk_lod_verify(const double *V,int nv,const int *T,int nt,const
 {
     return mk_lod_errors_(V,nv,T,nt,m,NULL);
 }
+
+/* The indexed level preserves the correspondence, so an exhaustive check
+   needs neither a closest-point search nor a working copy of the surface. */
+static inline int mk_lod_verify_indexed_(const double *V,int nv,const int *T,int nt,mk_lod_level_view v)
+{
+    if (v.level->nv != (uint32_t)nv || v.level->nt != (uint32_t)nt) return -1;
+    for (size_t i=0; i<3*(size_t)nt; ++i)
+        if (T[i] < 0 || (uint32_t)T[i] != v.indices32[i]) return -1;
+    double largest = 0;
+    for (int i=0; i<nv; ++i) {
+        const double *source = V+3*(size_t)i;
+        double xyz[3];
+        if (!mk_lod_in_box_(source,v.part) || mk_lod_packed_position(v,(uint32_t)i,xyz)) return -1;
+        if (v.level->reserved == MK_LOD_QUANTIZED)
+            largest = fmax(largest,mk_lod_precision_error_(source,xyz));
+        else if (memcmp(source,xyz,sizeof xyz)) return -1;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 3928
+    return largest <= v.precision->tolerance ? 0 : -1;
+#else
+    return largest == v.precision->measured ? 0 : -1;
+#endif
+}
+
+/* Verify a part in an opened mapping against its original doubles and int
+   triples. For an exact binary32 input, widen each float to double first.
+   Clustered levels use the same independent surface probes as mk_lod_verify. */
+static inline int mk_lod_verify_packed(const double *V,int nv,const int *T,int nt,
+                                      const mk_lod_pack *p,size_t part_index)
+{
+    if (!p || !p->data || part_index >= p->npart || !V || !T || nv <= 0 || nt <= 0) return -1;
+    const mk_lod_disk_part *part = p->parts+part_index;
+    mk_lod_level_view first = mk_lod_packed_level(p,part_index,0);
+    size_t start = 0;
+    if (first.level->reserved) {
+        if (mk_lod_verify_indexed_(V,nv,T,nt,first)) return -1;
+        start = 1;
+    }
+    size_t nl = part->nlevel-start;
+    if (!nl) return 0;
+    if (nl > UINT32_MAX || nl > SIZE_MAX/sizeof(mk_lod_level)) return -1;
+    mk_lod_mesh m = {.nl=(uint32_t)nl,.levels=malloc(nl*sizeof *m.levels)};
+    if (!m.levels) return -1;
+    memcpy(m.lo,part->lo,sizeof m.lo);
+    memcpy(m.hi,part->hi,sizeof m.hi);
+    /* Only the descriptors are owned. mk_lod_verify reads the mapped arrays
+       through its const mesh argument and never frees or modifies them. */
+    for (size_t j=0; j<nl; ++j) {
+        mk_lod_level_view v = mk_lod_packed_level(p,part_index,start+j);
+        const mk_lod_disk_level *l = v.level;
+        m.levels[j] = (mk_lod_level){.nv=l->nv,.nt=l->nt,.nc=l->nc,
+            .vertices=(mk_lod_vertex *)v.vertices,.indices=(uint16_t *)v.indices,.clusters=(mk_lod_cluster *)v.clusters,
+            .forward=l->forward,.reverse=l->reverse,.bound=l->bound,
+            .forward_bound=l->forward_bound,.reverse_bound=l->reverse_bound};
+    }
+    int result = mk_lod_verify(V,nv,T,nt,&m);
+    free(m.levels);
+    return result;
+}
 #endif

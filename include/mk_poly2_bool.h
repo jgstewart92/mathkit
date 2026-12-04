@@ -424,6 +424,52 @@ static inline int mk_p2_trace_(mk_p2_arr_ *g, size_t nh, size_t nv, mk_poly2_res
     return 0;
 }
 
+/* Split nonempty g->s at all contacts and label the faces on both sides.
+   Keep the piece incidences as well as the faces for lower-dimensional results. */
+static inline int mk_p2_arrange_(mk_p2_arr_ *g, size_t ns, size_t *nv, size_t *nh, size_t *pieces)
+{
+    size_t np, nc;
+    qsort(g->s,ns,sizeof *g->s,mk_p2_segment_cmp_);
+    if (mk_p2_events_(g,ns,&np,&nc) != 0) return -1;
+    g->node = mk_p2_buf_(np,sizeof *g->node);
+    g->vertices = mk_p2_buf_(np,sizeof *g->vertices);
+    g->rank = mk_p2_buf_(np,sizeof *g->rank);
+    g->cut = mk_p2_buf_(nc,sizeof *g->cut);
+    if (!g->node || !g->vertices || !g->rank || !g->cut) return -1;
+    for (size_t i = 0; i < ns; i++) {
+        mk_poly2_i point[2] = {g->s[i].a,g->s[i].b};
+        for (size_t k = 0; k < 2; k++) {
+            g->node[2*i+k] = (mk_p2_node_){mk_p2_qi(point[k]),point[k],1};
+            g->cut[2*i+k] = (mk_p2_cut_){i,2*i+k};
+        }
+    }
+    if (mk_p2_events_(g,ns,&np,&nc) != 0) return -1;
+    *nv = mk_p2_vertices_(g,np,nc);
+    g->piece = mk_p2_buf_(nc,sizeof *g->piece);
+    if (!g->piece) return -1;
+    *pieces = mk_p2_pieces_(g,nc);
+    if (*pieces > SIZE_MAX/2) return -1;
+    g->h = mk_p2_buf_(2 * *pieces,sizeof *g->h);
+    if (!g->h) return -1;
+    *nh = mk_p2_halfedges_(g,*pieces);
+    g->fan = mk_p2_buf_(*nh,sizeof *g->fan);
+    g->queue = mk_p2_buf_(*nh,sizeof *g->queue);
+    g->pos = mk_p2_buf_(*nv,sizeof *g->pos);
+    if (!g->fan || !g->queue || !g->pos) return -1;
+    mk_p2_fans_(g,*nh);
+    return mk_p2_labels_(g,ns,*nh);
+}
+
+static inline int mk_p2_contours_(mk_p2_arr_ *g, size_t nh, size_t nv,
+                                 size_t boundary, mk_poly2_result *result)
+{
+    if (!boundary) return 0;
+    result->p = mk_p2_buf_(boundary,sizeof *result->p);
+    result->end = mk_p2_buf_(boundary/3,sizeof *result->end);
+    if (!result->p || !result->end) return -1;
+    return mk_p2_trace_(g,nh,nv,result);
+}
+
 static inline int mk_p2_boolean_fills_(mk_poly2_set a, mk_poly2_set b, mk_poly2_fill fa,
                                      mk_poly2_fill fb, mk_poly2_op op, mk_poly2_result *out)
 {
@@ -439,7 +485,7 @@ static inline int mk_p2_boolean_fills_(mk_poly2_set a, mk_poly2_set b, mk_poly2_
     mk_p2_arr_ g = {0};
     mk_poly2_result result = {0};
     int status = -1;
-    size_t ns = 0, np, nc;
+    size_t ns = 0, nv, nh, pieces;
     if (a.n+b.n) {
         g.s = mk_p2_buf_(a.n+b.n,sizeof *g.s);
         if (!g.s) goto finish;
@@ -447,35 +493,7 @@ static inline int mk_p2_boolean_fills_(mk_poly2_set a, mk_poly2_set b, mk_poly2_
         ns += mk_p2_segments_(b,1,g.s+ns);
     }
     if (ns == 0) goto success;
-    qsort(g.s,ns,sizeof *g.s,mk_p2_segment_cmp_);
-    if (mk_p2_events_(&g,ns,&np,&nc) != 0) goto finish;
-    g.node = mk_p2_buf_(np,sizeof *g.node);
-    g.vertices = mk_p2_buf_(np,sizeof *g.vertices);
-    g.rank = mk_p2_buf_(np,sizeof *g.rank);
-    g.cut = mk_p2_buf_(nc,sizeof *g.cut);
-    if (!g.node || !g.vertices || !g.rank || !g.cut) goto finish;
-    for (size_t i = 0; i < ns; i++) {
-        mk_poly2_i point[2] = {g.s[i].a,g.s[i].b};
-        for (size_t k = 0; k < 2; k++) {
-            g.node[2*i+k] = (mk_p2_node_){mk_p2_qi(point[k]),point[k],1};
-            g.cut[2*i+k] = (mk_p2_cut_){i,2*i+k};
-        }
-    }
-    if (mk_p2_events_(&g,ns,&np,&nc) != 0) goto finish;
-    size_t nv = mk_p2_vertices_(&g,np,nc);
-    g.piece = mk_p2_buf_(nc,sizeof *g.piece);
-    if (!g.piece) goto finish;
-    size_t pieces = mk_p2_pieces_(&g,nc);
-    if (pieces > SIZE_MAX/2) goto finish;
-    g.h = mk_p2_buf_(2*pieces,sizeof *g.h);
-    if (!g.h) goto finish;
-    size_t nh = mk_p2_halfedges_(&g,pieces);
-    g.fan = mk_p2_buf_(nh,sizeof *g.fan);
-    g.queue = mk_p2_buf_(nh,sizeof *g.queue);
-    g.pos = mk_p2_buf_(nv,sizeof *g.pos);
-    if (!g.fan || !g.queue || !g.pos) goto finish;
-    mk_p2_fans_(&g,nh);
-    if (mk_p2_labels_(&g,ns,nh) != 0) goto finish;
+    if (mk_p2_arrange_(&g,ns,&nv,&nh,&pieces) != 0) goto finish;
     size_t boundary = 0;
     for (size_t i = 0; i < nh; i += 2) {
         int l = mk_p2_select_(g.h[i].winding,fa,fb,op);
@@ -484,11 +502,7 @@ static inline int mk_p2_boolean_fills_(mk_poly2_set a, mk_poly2_set b, mk_poly2_
         g.h[l ? i : i+1].keep = 1;
         boundary++;
     }
-    if (boundary) {
-        result.p = mk_p2_buf_(boundary,sizeof *result.p);
-        result.end = mk_p2_buf_(boundary/3,sizeof *result.end);
-        if (!result.p || !result.end || mk_p2_trace_(&g,nh,nv,&result) != 0) goto finish;
-    }
+    if (mk_p2_contours_(&g,nh,nv,boundary,&result) != 0) goto finish;
 success:
     mk_poly2_result_free(out);
     *out = result;

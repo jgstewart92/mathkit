@@ -380,7 +380,7 @@ static inline int mk_path_los_(const mk_path_map *m, const unsigned char *st, in
     const long long ax = dx < 0 ? -(long long)dx : dx, ay = dy < 0 ? -(long long)dy : dy;
     long long kx = 0, ky = 0;
     double tp = 0, sum = 0;
-    if (cost) *cost = INFINITY;
+    if (cost) *cost = (double)INFINITY;
     while (kx < ax || ky < ay) {
         /* the next grid line crossed: x's at t = (2 kx + 1) / (2 ax), y's at (2 ky + 1) / (2 ay); both at once is a corner */
         const long long cmp = kx == ax ? 1 : ky == ay ? -1 : (2 * kx + 1) * ay - (2 * ky + 1) * ax;

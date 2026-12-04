@@ -21,7 +21,7 @@ typedef double (*mk_fn)(const double *p, void *ctx);
 #define MK_NM_MAX 16
 static inline double mk_nm(mk_fn fn, void *ctx, int n, double *p, const double *step, int iters, double tol, long *evals)
 {
-    if (n < 1 || n > MK_NM_MAX) { if (evals) *evals = 0; return NAN; }
+    if (n < 1 || n > MK_NM_MAX) { if (evals) *evals = 0; return (double)NAN; }
     double s[MK_NM_MAX + 1][MK_NM_MAX], v[MK_NM_MAX + 1], c[MK_NM_MAX], r[MK_NM_MAX], e[MK_NM_MAX];
     long ne = 0;
     int flat = 0;
@@ -270,9 +270,9 @@ static inline double mk_lbfgs(mk_fgfn fg, void *ctx, int n, double *x, mk_lbfgs_
     double gtol = o && o->gtol > 0 ? o->gtol : 1e-10, ftol = o && o->ftol > 0 ? o->ftol : 1e-16;
     size_t per = 2 * (size_t)m + 5; /* in size_t: 2 m + 5 overflows int from m = 2^30 - 2 */
     /* refused: o's counts zeroed, not left from an earlier run */
-    if (n < 0 || (n > 0 && per > (SIZE_MAX / sizeof(double) - 2 * (size_t)m) / (size_t)n)) { if (o) o->status = -1, o->iters_used = 0, o->evals = 0; return NAN; }
+    if (n < 0 || (n > 0 && per > (SIZE_MAX / sizeof(double) - 2 * (size_t)m) / (size_t)n)) { if (o) o->status = -1, o->iters_used = 0, o->evals = 0; return (double)NAN; }
     double *w = malloc(sizeof(double) * (per * (size_t)n + 2 * (size_t)m));
-    if (!w) { if (o) o->status = -1, o->iters_used = 0, o->evals = 0; return NAN; }
+    if (!w) { if (o) o->status = -1, o->iters_used = 0, o->evals = 0; return (double)NAN; }
     double *S = w, *Y = S + (size_t)m * n, *g = Y + (size_t)m * n, *d = g + n, *xn = d + n, *gn = xn + n, *q = gn + n;
     double *rho = q + n, *al = rho + m;
     long ev = 1;
@@ -382,14 +382,14 @@ typedef struct {
 static inline double mk_cmaes(mk_fn fn, void *ctx, int n, double *x, mk_cmaes_opts *o)
 {
     /* lambda 1 has no parent (mu 0); evals 0, not an earlier run's */
-    if (n < 1 || n > MK_CMA_MAX || !o || o->lambda == 1) { if (o) o->status = -1, o->evals = 0; return NAN; }
+    if (n < 1 || n > MK_CMA_MAX || !o || o->lambda == 1) { if (o) o->status = -1, o->evals = 0; return (double)NAN; }
     int lam = o->lambda > 0 ? o->lambda : 4 + (int)floor(3 * log(n)), mu = lam / 2;
     long maxev = o->maxevals > 0 ? o->maxevals : 1000L * n * n;
     double ftarget = o->ftarget != 0 ? o->ftarget : -(double)INFINITY, xtol = o->xtol > 0 ? o->xtol : 1e-12;
     size_t nn = (size_t)n * n;
     double *mem = malloc(sizeof(double) * (4 * nn + (size_t)lam * (2 * n + 1) + 8 * (size_t)n + (size_t)mu + 1));
     int *idx = malloc(sizeof(int) * (size_t)lam);
-    if (!mem || !idx) { free(mem), free(idx); o->status = -1, o->evals = 0; return NAN; }
+    if (!mem || !idx) { free(mem), free(idx); o->status = -1, o->evals = 0; return (double)NAN; }
     double *C = mem, *B = C + nn, *A = B + nn, *Vv = A + nn, *Z = Vv + nn, *Yk = Z + (size_t)lam * n, *fk = Yk + (size_t)lam * n;
     double *m = fk + lam, *mold = m + n, *ps = mold + n, *pc = ps + n, *D = pc + n, *yw = D + n, *t = yw + n, *best = t + n, *wt = best + n;
     double wsum = 0, w2 = 0;

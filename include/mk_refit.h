@@ -6,8 +6,8 @@
    triangles, and tiles whose centre is inside it): F = max(Fs, max over obstacles of (gap - e)). Fs is the source's
    signed distance d (mk_bvh_nearest within the band; negative inside), and for a piece with open edges |d| - s, a
    shell of half-thickness s round it (an open piece has no inside); a closed piece thinner than `thin` (twice its
-   volume over its area) gets min(d, |d| - h), so it stays at least two cells thick. e is the distance to an obstacle,
-   negative inside a closed one; an open obstacle has no inside and is kept clear of by |e| alone. Fs's sign comes from
+   volume over its area) gets min(d, the distance to its balls: see Thin places below), so it stays about two cells
+   thick where the room allows. e is the distance to an obstacle, negative inside a closed one; an open obstacle has no inside and is kept clear of by |e| alone. Fs's sign comes from
    the source's closed pieces: with MK_REFIT_PARITY, mk_bvh_inside on all of them as one mesh (where two pieces overlap
    the parity is even, so the overlap reads outside and the solid is hollowed there); with MK_REFIT_UNION, inside any
    one piece (mk_bvh_inside on each), so a region two pieces cover stays solid, and a cavity a piece encloses is filled.
@@ -22,6 +22,27 @@
    and extend reach to cover it. Contact or a singular build has its own status. Extraction on each tile (in lattice units, so neighbouring tiles' vertices on their shared faces are the same
    bits), the tiles joined in their order (the same mesh at any thread count) and welded by position; then pieces of
    volume under vmin dropped and inward pieces (voids) dropped unless keep_voids; then mk_decimate (dist dec_h h).
+   Thin places, in the closed pieces thinner than `thin`. What counts is the solid the room leaves: the points of the
+   piece at least the gap off every obstacle, with D(x) the largest ball about x in it. Samples h / 2 apart on the piece's
+   surface each get a ball that comes within h / 4 of them (the one touching there, its centre on the inward normal, when
+   it has the floor's radius; or else the middle of the inward chord, walked uphill in D). Where D is under the floor and no
+   ball over it is beside the sample, a ball of 1.25 h joins the field at that centre, moved off the obstacles as far as
+   it must and still holding the ball that was there; a smaller one, to 0.75 h, where the room takes no more. Beside:
+   within h of the sample, through the solid; for a surface to be built also with walls that close at 60 degrees or more
+   from there to the sample. So an edge of a part two cells thick stays an edge.
+   The solid with its balls holds what it held, and where it was thin it is now a union of balls over the floor: looked at
+   again it has no thin place, so nothing is added the next time. The floor is 1.1 h for a surface to be built and 0.9 h
+   for one to be kept; a build loses less of a ball than the 0.35 h between a ball of 1.25 h and the floor it is kept at
+   (more with dec_h over 0.2 or a snap fraction: a place is then kept down to as much less).
+   Each clear build is looked at the way the next call will (a piece that crosses itself is full of folds that the first
+   balls close), and the source is built again with the balls that still asks for, MK_REFIT_PASSES_ times at most. A result
+   the repeats did not settle, or one built at a wider gap than the first, is given to the next call here, 3 times at most.
+   When there is nothing to add and the source is already what a refit delivers (closed pieces over vmin, one of them at
+   least under thin + 2 h, outward but for cavities kept under MK_REFIT_PARITY, apart, uncrossed, clear by max(gap, gap_ok),
+   and no target edge or volume asks for more), it comes back as it is: refit(refit(x)) is refit(x), the same bytes, at the same
+   spacing. With `h` 0 each call takes its spacing from the mesh it is given, coarser for a part the first one thickened, and
+   can thicken it again: give a result back with `h` the report's. legacy_shell = 1 gives such pieces the shell min(d, |d| - h) of
+   1.29.0 and before instead, which moved their whole surface out by h at every call.
    Contact: mk_refit_check, the same test the retry loop and the caller's delivery use: per obstacle whose box lies
    within `reach` of the part's, face pairs crossing between the two (an edge of one strictly through a face of the
    other, as mk_tri_cross), vertices of each inside the other (only against a closed mesh: an open one has no inside),
@@ -83,7 +104,7 @@ typedef struct {
     double nact;     /* the budget: nodes in the band */
     double shell;    /* an open piece's shell: half-thickness max(shell, shell_h h) */
     double shell_h;
-    double thin;     /* a closed piece thinner than this (2 V / A) gets a shell of h */
+    double thin;     /* a closed piece thinner than this (2 V / A) is kept about two cells thick */
     double gap;      /* the clearance built: gap + gap_h h */
     double gap_h;    /* may be 0 for a clearance independent of lattice spacing */
     double gap_ok;   /* the checker's least gap */
@@ -108,6 +129,7 @@ typedef struct {
     double edge_long;   /* no edge over edge_long E, in the build's own decimation as well (0: none) */
     double edge_margin; /* a result in contact made again at dist edge_margin times the build's least gap over gap_ok */
     double snap;        /* 0: held crossings; MK_REFIT_SNAP_EXACT: unchanged field; 0 < snap < 0.5: node snap fraction */
+    int legacy_shell;   /* 1: a closed piece thinner than `thin` gets a shell of h, as in 1.29.0 and before; 0: its thin places only */
 } mk_refit_opts;
 /* opts.edge: the edge from the part itself (see the top) */
 enum { MK_REFIT_EDGE_PART = -1 };
@@ -129,6 +151,9 @@ static inline void mk_refit_defaults(mk_refit_opts *o, double mm)
     o->gap = 0.07 * mm, o->gap_h = 0.6, o->gap_ok = 0.05 * mm, o->gap_step = 0.05 * mm, o->reach = 2 * mm;
     o->tries = 3, o->tries_target = 7, o->vmin = 0.5 * mm * mm * mm, o->dec_h = 0.2, o->maxedge = 1.5 * mm, o->mm = mm;
     o->grow_max = 1 * mm, o->grow_tol = 0.03, o->sign = MK_REFIT_UNION;
+#if defined(MK_MUTATE) && MK_MUTATE == 2831 /* the old shell by default */
+    o->legacy_shell = 1;
+#endif
     o->edge_lo = 0.2 * mm, o->edge_hi = 2 * mm, o->edge_dist = 0.2, o->edge_long = 1.5, o->edge_margin = 0.9;
 }
 
@@ -419,7 +444,7 @@ static inline int mk_refit_check(const mk_refit_obj *a, const mk_refit_obj *b, c
    under vmin; lost: source pieces with no part of the result within 3 (h + gap) + grow of any of their vertices;
    obstacles: those within reach of the source's box; contacts and least_gap (reach if nothing nearer): the result's
    against the room, worst the obstacle of the last contact, or of the least gap (-1: none); h, gap, grow: as built;
-   tries: builds made; tiles and nodes: of the kept build; open_out, cross_out: the result's open edge uses and crossing
+   tries: builds made, not counting those repeated for a thin place (1 for a source returned as it is, with no tiles and nodes); tiles and nodes: of the kept build; open_out, cross_out: the result's open edge uses and crossing
    pairs; status: MK_REFIT_*. edge: the target edge (0: none); edge_out: the result's equivalent edge, sqrt(4 A / (sqrt 3
    F)) for area A and F faces (the side of an equilateral face of the mean area); edge_fine, vol_fine and gap_fine: the
    finer surface's equivalent edge, volume and least gap (the kept build before the target edge; the result's own when
@@ -447,16 +472,27 @@ enum { MK_REFIT_FAR = 4 };
 typedef struct {
     int nc, ncl, *vlab, *flab, *Tc, *cstart, *ccount;
     long *co;
-    double *cv, *ca, *s, (*cbox)[6];
+    double *cv, *ca, *s, (*cbox)[6], *ball; /* ball: centre and radius of each */
+    long nball;
+    mk_gmesh *tile; /* the last build's tiles, for a repeat with more balls: how many, the balls, gap and growth they had */
+    long ntile, tball;
+    double tgap, tgrow;
+    double more; /* what a build loses of a ball, in cells, besides the constants below: from a coarser dec_h and a snap fraction */
     mk_bvh B, CB, *PB;
     int sign;
 } mk_refit_src_;
+static inline void mk_refit_tiles_free_(mk_refit_src_ *S)
+{
+    for (long u = 0; u < S->ntile; u++) mk_gmesh_free(&S->tile[u]);
+    free(S->tile), S->tile = NULL, S->ntile = 0;
+}
 static inline void mk_refit_src_free_(mk_refit_src_ *S)
 {
+    mk_refit_tiles_free_(S);
     if (S->PB)
         for (int c = 0; c < S->ncl; c++) mk_bvh_free(&S->PB[c]);
     mk_bvh_free(&S->B), mk_bvh_free(&S->CB);
-    free(S->vlab), free(S->flab), free(S->Tc), free(S->cstart), free(S->ccount), free(S->co), free(S->cv), free(S->ca), free(S->s), free(S->cbox), free(S->PB);
+    free(S->vlab), free(S->flab), free(S->Tc), free(S->cstart), free(S->ccount), free(S->co), free(S->cv), free(S->ca), free(S->s), free(S->cbox), free(S->PB), free(S->ball);
     memset(S, 0, sizeof *S);
 }
 static inline int mk_refit_uf_(int *p, int x)
@@ -648,8 +684,477 @@ static inline double mk_refit_node_distance_(double d, double slack, const mk_bv
 #endif
 }
 
+/* Thin places (see the top). In cells: the floor of a surface to keep and of one to build, a ball's radius, the most a
+   build loses of it; the sine of half the angle at which walls close on an edge (30 degrees, less rounding). All but the
+   sine are MADE UP; t_refit measures the loss. */
+#define MK_REFIT_KEEP_ 0.9
+#define MK_REFIT_MAKE_ 1.1
+#define MK_REFIT_BALL_ 1.25
+#define MK_REFIT_LOSS_ 0.32
+#define MK_REFIT_LOSS_MID_ 0.36 /* of a ball the room holds under 1.25 h */
+#define MK_REFIT_LOSS_SMALL_ 0.45 /* of a ball under h */
+#define MK_REFIT_EDGE_ 0.49
+enum { MK_REFIT_PASSES_ = 8 };
+typedef struct {
+    const mk_bvh *b;
+    const mk_refit_obj *room;
+    const int *near;
+    int nn;
+    double gap, put, h, floor, more; /* put: the clearance the balls are placed at; floor: in cells; more: the source's */
+    int make;
+} mk_refit_solid_;
+/* the least signed distance to the obstacles, at most cap; *g the direction away from the nearest */
+static inline double mk_refit_off_(const mk_refit_solid_ *s, const double *p, double cap, double *g)
+{
+    double e = cap;
+    g[0] = g[1] = g[2] = 0;
+    for (int j = 0; j < s->nn; j++) {
+        const mk_refit_obj *w = s->room + s->near[j];
+        int t, box = w->closed;
+        double q[3] = {0}, far2 = 0;
+        for (int k = 0; k < 3; k++) {
+            const double x = fmax(0, fmax(w->lo[k] - p[k], p[k] - w->hi[k]));
+            far2 += x * x, box &= x == 0;
+        }
+        if (far2 >= e * e && !box) continue;
+        const double d = sqrt(mk_bvh_nearest(&w->B, p, cap * cap, &t, q));
+        const int in = box && mk_bvh_inside(&w->B, p);
+        const double v = t < 0 ? (in ? -cap : cap) : in ? -d : d;
+        if (v >= e) continue;
+        e = v;
+        for (int k = 0; k < 3; k++) g[k] = t < 0 || !(d > 0) ? 0 : (in ? q[k] - p[k] : p[k] - q[k]) / d;
+    }
+    return e;
+}
+/* the obstacles of s within W of p, into near (near may be s->near); -1 when p lies deeper than W inside one */
+static inline int mk_refit_near_(const mk_refit_solid_ *s, const double *p, double W, int *near)
+{
+    int n = 0;
+    for (int j = 0; j < s->nn; j++) {
+        const mk_refit_obj *w = s->room + s->near[j];
+        int t, box = w->closed;
+        double q[3], d2 = 0;
+        for (int k = 0; k < 3; k++) {
+            const double x = fmax(0, fmax(w->lo[k] - p[k], p[k] - w->hi[k]));
+            d2 += x * x, box &= x == 0;
+        }
+        if (d2 > W * W) continue;
+        (void)mk_bvh_nearest(&w->B, p, W * W, &t, q);
+        if (t >= 0) near[n++] = s->near[j];
+        else if (box && mk_bvh_inside(&w->B, p)) return -1;
+    }
+    return n;
+}
+/* D(c), at most cap, for c inside X; *g the direction away from the nearest contact */
+static inline double mk_refit_D_(const mk_refit_solid_ *s, const double *c, double cap, double *g)
+{
+    int t;
+    double q[3] = {0}, f[3];
+    const double d2 = mk_bvh_nearest(s->b, c, cap * cap, &t, q);
+    double d = t < 0 ? cap : sqrt(d2);
+    for (int k = 0; k < 3; k++) g[k] = t < 0 || !(d > 0) ? 0 : (c[k] - q[k]) / d;
+    if (s->nn) {
+        const double e = mk_refit_off_(s, c, d + s->gap, f) - s->gap;
+        if (e < d) d = e, memcpy(g, f, sizeof f);
+    }
+    return d;
+}
+typedef struct { double *x; long n, cap; } mk_refit_list_;
+static inline int mk_refit_push_(mk_refit_list_ *l, const double *x, int w)
+{
+    if (l->n == l->cap) {
+        const long c = l->cap ? 2 * l->cap : 1024;
+        double *y = realloc(l->x, sizeof *y * (size_t)w * (size_t)c);
+        if (!y) return -1;
+        l->x = y, l->cap = c;
+    }
+    memcpy(l->x + (size_t)w * (size_t)l->n++, x, sizeof *x * (size_t)w);
+    return 0;
+}
+static inline int mk_refit_cmpc_(const void *a, const void *b)
+{
+    const double *x = a, *y = b;
+    for (int k = 0; k < 3; k++)
+        if (x[k] != y[k]) return x[k] < y[k] ? -1 : 1;
+    for (int k = 3; k < 6; k++)
+        if (x[k] != y[k]) return x[k] < y[k] ? -1 : 1;
+    return 0;
+}
+static inline int mk_refit_cmpd_(const void *a, const void *b) /* thickest first, then as sampled */
+{
+    const double *x = a, *y = b;
+    return x[9] != y[9] ? (x[9] < y[9] ? 1 : -1) : (x[10] > y[10]) - (x[10] < y[10]);
+}
+/* is there a wall of b on the way from p by v? */
+static inline int mk_refit_wall_(const mk_bvh *b, const double *p, const double *v)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 2839 /* walls not seen: a centre walks out of a thin plate */
+    (void)b, (void)p, (void)v;
+    return 0;
+#else
+    return mk_bvh_any_hit(b, p, v, 0, 1);
+#endif
+}
+/* The local thickness at the surface point p (inward normal n): a ball inside the solid that comes within h / 4 of p,
+   its centre walked uphill in D from the middle of the chord or from the ball touching at p. Returns D, the centre in c. */
+static inline double mk_refit_local_(const mk_refit_solid_ *s, const double *p, const double *n, double R, double *c)
+{
+    const double h = s->h, top = R + 0.4 * h;
+    double g[3], l = 2 * top, D, off = 1e-9 * h;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 3347) /* far from 0 the sample's own face is hit */
+    for (int k = 0; k < 3; k++) off = fmax(off, 0x1p-46 * fabs(p[k])); /* past the sample's own rounding */
+#endif
+    (void)mk_bvh_first_hit(s->b, p, n, off, l, &l, NULL);
+    for (double z = 0; s->nn && z < l;) { /* to the clearance, if that is nearer */
+        double r[3];
+        for (int k = 0; k < 3; k++) r[k] = p[k] + z * n[k];
+        const double m = mk_refit_off_(s, r, s->gap + h, g) - s->gap;
+        if (m < 1e-3 * h && z > 0) l = z;
+        else z += fmax(m, 1e-3 * h);
+    }
+    for (int k = 0; k < 3; k++) c[k] = p[k] + 0.5 * l * n[k];
+    D = mk_refit_D_(s, c, top, g);
+    if (D + 0.25 * h < 0.5 * l) {
+        double lo = 0, hi = 0.5 * l;
+        for (int i = 0; i < 12; i++) {
+            const double r = 0.5 * (lo + hi);
+            for (int k = 0; k < 3; k++) c[k] = p[k] + r * n[k];
+            if (mk_refit_D_(s, c, top, g) >= r * (1 - 1e-6) - 1e-9 * h) lo = r;
+            else hi = r;
+        }
+        for (int k = 0; k < 3; k++) c[k] = p[k] + lo * n[k];
+        D = mk_refit_D_(s, c, top, g);
+    }
+    /* g: up to three contacts' directions; their mean leads along a ridge where one alone runs into the other wall */
+    double G[3][3], step = 0.3 * h;
+    int ng = 1;
+    memcpy(G[0], g, sizeof g);
+    for (int it = 0; it < 30 && step > 0.02 * h && D < top; it++) {
+        double u[3] = {0}, r[3], w = 0, d2 = 0;
+        for (int j = 0; j < ng; j++)
+            for (int k = 0; k < 3; k++) u[k] += G[j][k];
+        for (int k = 0; k < 3; k++) w += u[k] * u[k];
+        w = sqrt(w);
+        if (w > 0.05) {
+            for (int k = 0; k < 3; k++) r[k] = c[k] + step * u[k] / w, d2 += (r[k] - p[k]) * (r[k] - p[k]);
+            const double D2 = mk_refit_D_(s, r, top, g);
+            double v[3];
+            for (int k = 0; k < 3; k++) v[k] = r[k] - c[k];
+            if (D2 > D && d2 <= (D2 + 0.25 * h) * (D2 + 0.25 * h) && !mk_refit_wall_(s->b, c, v)) { /* not out through the far side */
+                D = D2, memcpy(c, r, sizeof r), ng = 1, memcpy(G[0], g, sizeof g);
+                continue;
+            }
+            if (ng < 3 && D2 <= D) { memcpy(G[ng++], g, sizeof g); continue; }
+        }
+        step *= 0.5, ng = 1;
+        D = mk_refit_D_(s, c, top, G[0]);
+    }
+    return D;
+}
+/* Samples faces f0 to f1: the centres of balls over the floor (cell x 3, point x 3, D) go to C, the samples without one
+   (point, inward normal, centre, D, a number) to P. */
+static inline int mk_refit_scan_(const mk_refit_solid_ *S, double sign, long f0, long f1, mk_refit_list_ *Cl, mk_refit_list_ *Pl)
+{
+    const double h = S->h, R = S->floor * h, cell = R + 1.4 * h, W = S->gap + 4.5 * h; /* every query of a sample lies within 2.6 h of it and looks at most 1.5 h off */
+    int ret = -1, *nf = malloc(sizeof *nf * ((size_t)S->nn + 1)), *nq = malloc(sizeof *nq * ((size_t)S->nn + 1));
+    mk_refit_solid_ sf = *S, sp = *S;
+    const mk_refit_solid_ *s = S;
+    if (!nf || !nq) goto end;
+    sf.near = nf, sp.near = nq;
+    for (int f = (int)f0; f < f1; f++) {
+        const double *v[3] = {mk_bvh_v_(s->b, f, 0), mk_bvh_v_(s->b, f, 1), mk_bvh_v_(s->b, f, 2)};
+        double e[3] = {0}, n[3], L = 0;
+        for (int j = 0; j < 3; j++) {
+            for (int k = 0; k < 3; k++) e[j] += (v[(j + 1) % 3][k] - v[j][k]) * (v[(j + 1) % 3][k] - v[j][k]);
+            L = fmax(L, e[j] = sqrt(e[j]));
+        }
+        const int i0 = e[0] == L ? 0 : e[1] == L ? 1 : 2;
+        const double *a = v[i0], *b = v[(i0 + 1) % 3], *c = v[(i0 + 2) % 3];
+        const double u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+#if defined(MK_MUTATE) && MK_MUTATE == 3261 /* the normal's square out of double's range: the faces are passed over */
+        const double unit = 1;
+#else
+        const double unit = L > 0 && isfinite(L) ? scalbn(1, -ilogb(L)) : 1; /* a power of two: nothing is rounded */
+#endif
+        const double us[3] = {u[0] * unit, u[1] * unit, u[2] * unit}, ws[3] = {w[0] * unit, w[1] * unit, w[2] * unit}, Ls = L * unit;
+        n[0] = us[1] * ws[2] - us[2] * ws[1], n[1] = us[2] * ws[0] - us[0] * ws[2], n[2] = us[0] * ws[1] - us[1] * ws[0];
+        const double A2 = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]); /* of the face with its longest edge in [1, 2) */
+        if (!(A2 > 0) || (A2 < 1e-3 * (h * unit) * Ls && A2 < 1e-2 * Ls * Ls)) continue; /* a needle this thin has no reliable normal, once written and read back; its neighbours cover it */
+#if defined(MK_MUTATE) && MK_MUTATE == 2833 /* an inward piece looked at from outside */
+        for (int k = 0; k < 3; k++) n[k] *= -1 / A2 + 0 * sign;
+#else
+        for (int k = 0; k < 3; k++) n[k] *= -sign / A2;
+#endif
+        if (S->nn) {
+            double m[3], r = 0;
+            for (int k = 0; k < 3; k++) m[k] = (v[0][k] + v[1][k] + v[2][k]) / 3;
+            for (int j = 0; j < 3; j++) r = fmax(r, sqrt((v[j][0] - m[0]) * (v[j][0] - m[0]) + (v[j][1] - m[1]) * (v[j][1] - m[1]) + (v[j][2] - m[2]) * (v[j][2] - m[2])));
+            sf.nn = mk_refit_near_(S, m, W + r, nf);
+            if (sf.nn < 0) continue; /* the whole face is cut away */
+            s = &sf;
+        }
+        const int rows = (int)ceil(A2 / Ls / unit / (0.5 * h));
+        for (int i = 0; i < rows; i++) {
+            const double y = (i + 0.5) / rows;
+            const int cols = (int)ceil(L * (1 - y) / (0.5 * h));
+            for (int j = 0; j < cols; j++) {
+                const double x = (1 - y) * (j + 0.5) / cols;
+                double p[3], q[9], g[3], D;
+                for (int k = 0; k < 3; k++) p[k] = a[k] + x * u[k] + y * w[k], q[k] = p[k] + R * n[k];
+                if (sf.nn) {
+                    sp.nn = mk_refit_near_(&sf, p, W, nq);
+                    if (sp.nn < 0) continue;
+                    s = &sp;
+                }
+                if (s->nn && mk_refit_off_(s, p, s->gap, g) < s->gap) continue; /* cut away */
+                D = mk_refit_D_(s, q, R, g);
+                if (D < R * (1 - 1e-6)) D = mk_refit_local_(s, p, n, R, q);
+                if (D >= R * (1 - 1e-6)) {
+                    double key[7];
+                    for (int k = 0; k < 3; k++) key[k] = floor(q[k] / cell), key[3 + k] = q[k];
+                    key[6] = D;
+                    if (mk_refit_push_(Cl, key, 7)) goto end;
+                } else {
+                    double z[11];
+                    memcpy(z, p, sizeof p), memcpy(z + 3, n, sizeof n), memcpy(z + 6, q, 3 * sizeof *q), z[9] = D, z[10] = 0;
+                    if (mk_refit_push_(Pl, z, 11)) goto end;
+                }
+            }
+        }
+    }
+    ret = 0;
+end:
+    free(nf), free(nq);
+    return ret;
+}
+/* the balls one piece needs, into out */
+static inline int mk_refit_balls_piece_(const mk_refit_solid_ *S, double sign, mk_refit_list_ *out)
+{
+#if defined(MK_MUTATE) && MK_MUTATE == 2832 /* thick centres looked for in too few cells */
+    const double h = S->h, cell = S->floor * h;
+#else
+    const double h = S->h, cell = S->floor * h + 1.4 * h;
+#endif
+    const long n = S->b->nt, nbk = mk_par_nblk(n);
+    mk_refit_list_ Cb[MK_PAR_NBLK] = {0}, Pb[MK_PAR_NBLK] = {0}, C = {0}, P = {0};
+    long *head = NULL, *next = NULL;
+    double *from = NULL;
+    unsigned char *okay = NULL;
+    mk_refit_solid_ sp = *S;
+    int ret = -1, fail = 0, *nq = malloc(sizeof *nq * ((size_t)S->nn + 1));
+    if (!nq) return -1;
+    sp.near = nq;
+    MK_OMP_(omp parallel for schedule(dynamic, 1) if(nbk > 1))
+    for (long k = 0; k < nbk; k++) {
+        long i0, i1;
+        mk_par_range(n, k, &i0, &i1);
+        if (mk_refit_scan_(S, sign, i0, i1, Cb + k, Pb + k)) {
+            MK_OMP_(omp atomic write)
+            fail = 1;
+        }
+    }
+    for (long k = 0; k < nbk && !fail; k++) {
+        for (long i = 0; i < Cb[k].n && !fail; i++) fail = mk_refit_push_(&C, Cb[k].x + 7 * i, 7) != 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 2838 /* the thin samples of the first block only */
+        for (long i = 0; i < Pb[k].n && !fail && k == 0; i++) {
+#else
+        for (long i = 0; i < Pb[k].n && !fail; i++) {
+#endif
+            Pb[k].x[11 * i + 10] = (double)P.n;
+            fail = mk_refit_push_(&P, Pb[k].x + 11 * i, 11) != 0;
+        }
+    }
+    for (long k = 0; k < nbk; k++) free(Cb[k].x), free(Pb[k].x);
+    if (fail) goto end;
+    if (P.n && C.n) qsort(C.x, (size_t)C.n, 7 * sizeof *C.x, mk_refit_cmpc_);
+    long np = 0;
+    okay = malloc((size_t)P.n + 1);
+    if (!okay) goto end;
+    MK_OMP_(omp parallel for schedule(dynamic, 64))
+    for (long i = 0; i < P.n; i++) {
+        const double *z = P.x + 11 * i;
+        double k0[3];
+        int ok = 0;
+        for (int k = 0; k < 3; k++) k0[k] = floor(z[k] / cell);
+        for (int c = 0; c < 9 && !ok; c++) { /* a row of three cells along z is one run of the sorted centres */
+            const double lo[6] = {k0[0] + c / 3 - 1, k0[1] + c % 3 - 1, k0[2] - 1, -(double)INFINITY, -(double)INFINITY, -(double)INFINITY};
+            long a = 0, b = C.n;
+            while (a < b) {
+                const long m = a + (b - a) / 2;
+                if (mk_refit_cmpc_(C.x + 7 * m, lo) < 0) a = m + 1;
+                else b = m;
+            }
+            for (; a < C.n && !ok; a++) {
+                const double *y = C.x + 7 * a;
+                if (y[0] != lo[0] || y[1] != lo[1] || y[2] > lo[2] + 2) break;
+                double d[3], d2 = 0, e2 = 0;
+                for (int k = 0; k < 3; k++) d[k] = y[3 + k] - z[6 + k], d2 += d[k] * d[k], e2 += (y[3 + k] - z[k]) * (y[3 + k] - z[k]);
+                if (e2 > (y[6] + h) * (y[6] + h) || (S->make && y[6] - z[9] < MK_REFIT_EDGE_ * sqrt(d2))) continue;
+                ok = !mk_refit_wall_(S->b, z + 6, d); /* through the solid, not across a fold's gap */
+            }
+        }
+        okay[i] = (unsigned char)ok;
+    }
+    for (long i = 0; i < P.n; i++)
+        if (!okay[i]) memmove(P.x + 11 * np++, P.x + 11 * i, 11 * sizeof *P.x);
+    if (np) qsort(P.x, (size_t)np, 11 * sizeof *P.x, mk_refit_cmpd_);
+    size_t nh = 1024;
+    while (nh < 2 * (size_t)np) nh *= 2;
+    head = malloc(sizeof *head * nh), next = malloc(sizeof *next * ((size_t)np + 1)), from = malloc(sizeof *from * 5 * ((size_t)np + 1));
+    if (!head || !next || !from) goto end;
+    memset(head, 255, sizeof *head * nh);
+    long nb = 0;
+    const double reach = (MK_REFIT_KEEP_ + 1) * h;
+    for (long i = 0; i < np; i++) {
+        const double *z = P.x + 11 * i;
+        /* beside a thicker place that has its ball: where the walls close at 60 degrees or more toward the sample, it is
+           that place's edge; beside one the room holds to less, the same test as beside a thick centre above */
+        double k0[3];
+        int edge = 0;
+        for (int k = 0; k < 3; k++) k0[k] = floor(z[k] / reach);
+        for (int c = 0; c < 27 && !edge; c++) {
+            const double key[3] = {k0[0] + c % 3 - 1 + 0.0, k0[1] + c / 3 % 3 - 1 + 0.0, k0[2] + c / 9 - 1 + 0.0};
+            for (long j = head[mk_refit_hash_(key) & (nh - 1)]; j >= 0 && !edge; j = next[j]) {
+                const double *b = from + 5 * j;
+                double d2 = 0, e2 = 0;
+                for (int k = 0; k < 3; k++) d2 += (b[k] - z[k]) * (b[k] - z[k]), e2 += (b[k] - z[6 + k]) * (b[k] - z[6 + k]);
+                edge = b[4] > 0 && !S->make ? d2 <= (b[3] + h) * (b[3] + h) : d2 <= reach * reach && b[3] - z[9] >= MK_REFIT_EDGE_ * sqrt(e2) && b[3] > z[9];
+            }
+        }
+#if defined(MK_MUTATE) && MK_MUTATE == 2835 /* every sample toward an edge gets a ball */
+        (void)edge;
+#else
+        if (edge) continue;
+#endif
+        /* the largest ball up to MK_REFIT_BALL_ h that fits the clearance, its centre moved off the obstacles no more
+           than it needs. A build can lose MK_REFIT_LOSS_ h of it: a ball that could come out no thicker than the place
+           already is (squeezed, or held to what the room allows) is not added, or it would be again each time. */
+        int held = 0, set = 0;
+        if (S->nn) { /* c stays within 2 h of where it starts */
+            sp.nn = mk_refit_near_(S, z + 6, S->put + 4 * h, nq);
+            if (sp.nn < 0) continue;
+        }
+        for (int q = 10; q >= 6; q--) { /* under 0.75 h the lattice does not hold a ball */
+            const double r = h * MK_REFIT_BALL_ * q / 10;
+#if defined(MK_MUTATE) && MK_MUTATE == 2842 /* a place as thick as the room lets a build be asks again */
+            const double loss = 0.05 * h;
+#else
+            const double loss = (S->make ? 0.05 : (r < h ? MK_REFIT_LOSS_SMALL_ : q < 10 ? MK_REFIT_LOSS_MID_ : MK_REFIT_LOSS_) + S->more) * h; /* a small ball loses more */
+#endif
+            if (r < z[9] + loss) { held = 1; break; }
+            double c[4], g[3], m = 0;
+            memcpy(c, z + 6, 3 * sizeof *c);
+            for (int it = 0; it < 24 && sp.nn; it++) {
+                double w = 0;
+                for (int k = 0; k < 3; k++) w += (c[k] - z[6 + k]) * (c[k] - z[6 + k]);
+                if (w > 4 * h * h) break;
+                m = sp.put + r - mk_refit_off_(&sp, c, sp.put + 2 * h, g);
+                if (m <= 1e-3 * h) break;
+#if defined(MK_MUTATE) && MK_MUTATE == 2837 /* balls not moved off the obstacles */
+                m = 0;
+                break;
+#else
+                for (int k = 0; k < 3; k++) c[k] += m * g[k];
+#endif
+            }
+            double d2 = 0;
+            for (int k = 0; k < 3; k++) d2 += (c[k] - z[6 + k]) * (c[k] - z[6 + k]);
+#if defined(MK_MUTATE) && MK_MUTATE == 2854 /* a thin part in the clearance's margin kept as it is */
+            const double far = r - z[9] + 0.02 * h;
+#else
+            const double far = r - z[9] + S->put - S->gap + 0.02 * h; /* further off it would no longer hold what the clearance leaves of the ball there */
+#endif
+            if (m > 1e-3 * h || d2 > far * far) continue;
+            if (!S->make && mk_refit_D_(&sp, c, r, g) >= r - loss && mk_bvh_inside(S->b, c)) { held = 1; break; } /* it is there already */
+#if defined(MK_MUTATE) && MK_MUTATE == 2836 /* balls of h, less than a build needs */
+            c[3] = r - 0.25 * h;
+#else
+            c[3] = r;
+#endif
+            if (mk_refit_push_(out, c, 4)) goto end;
+            set = 1;
+            break;
+        }
+#if defined(MK_MUTATE) && MK_MUTATE == 2853 /* a place the room holds to less is no support for its own edge */
+        if (set) {
+#else
+        if (set || held) {
+#endif
+            for (int k = 0; k < 3; k++) k0[k] = floor(z[6 + k] / reach) + 0.0, from[5 * nb + k] = z[6 + k];
+            from[5 * nb + 3] = z[9], from[5 * nb + 4] = held;
+            long *hd = head + (mk_refit_hash_(k0) & (nh - 1));
+            next[nb] = *hd, *hd = nb++;
+        }
+    }
+    ret = 0;
+end:
+    free(C.x), free(P.x), free(head), free(next), free(from), free(okay), free(nq);
+    return ret;
+}
+/* S's balls: the solid at the clearance gap, the balls placed at the clearance put. *none: there is a piece under
+   thin + 2 h and no place in one under thin needs a ball (a thin piece's mean thickness can pass thin when it is filled). */
+static inline int mk_refit_balls_(mk_refit_src_ *S, const double *V, const mk_refit_obj *room, int nroom, double thin, double h, double gap, double put, int make, double floor_h, int *none)
+{
+    mk_refit_list_ L = {0};
+    long seen = 0;
+    int ret = 0, *near = malloc(sizeof *near * ((size_t)nroom + 1));
+    free(S->ball), S->ball = NULL, S->nball = 0, *none = 0;
+    if (!near) return -1;
+    for (int c = 0; c < S->ncl && !ret; c++) {
+        const int id = S->vlab[S->Tc[3 * (size_t)S->cstart[c]]];
+        const double th = S->ca[id] > 0 ? 2 * fabs(S->cv[id]) / S->ca[id] : 0;
+        seen += th < thin + 2 * h;
+#if defined(MK_MUTATE) && MK_MUTATE == 2841 /* a piece over thin given balls */
+        if (!(th < thin + 2 * h)) continue;
+#else
+        if (!(th < thin)) continue;
+#endif
+        mk_bvh own = {0};
+        if (!S->PB && mk_bvh_build(&own, V, S->Tc + 3 * (size_t)S->cstart[c], S->ccount[c])) { ret = -1; break; }
+        mk_refit_solid_ s = {S->PB ? &S->PB[c] : &own, room, near, 0, gap, put, h, floor_h, S->more, make};
+        for (int j = 0; j < nroom; j++) {
+            int m = 1;
+            for (int k = 0; k < 3; k++) m &= room[j].lo[k] - put - 4.5 * h <= S->cbox[c][3 + k] && S->cbox[c][k] <= room[j].hi[k] + put + 4.5 * h;
+            if (m) near[s.nn++] = j;
+        }
+        ret = mk_refit_balls_piece_(&s, S->cv[id] < 0 ? -1 : 1, &L);
+        mk_bvh_free(&own);
+    }
+    free(near);
+    if (ret) { free(L.x); return ret; }
+    S->ball = L.x, S->nball = L.n;
+    *none = seen && !L.n;
+    return 0;
+}
+/* the balls' union as a distance on a tile's nodes, out to 2 h from each; INFINITY beyond */
+static inline void mk_refit_ball_tile_(const mk_refit_src_ *S, const long *og, int N1, double h, double *U)
+{
+    for (size_t i = 0; i < (size_t)N1 * N1 * N1; i++) U[i] = (double)INFINITY;
+    for (long i = 0; i < S->nball; i++) {
+        const double *b = S->ball + 4 * i, R = b[3] + 2 * h;
+        int lo[3], hi[3], out = 0;
+        for (int k = 0; k < 3; k++) {
+            const double x = ceil((b[k] - R) / h) - (double)og[k], y = floor((b[k] + R) / h) - (double)og[k];
+            if (y < 0 || x > N1 - 1) { out = 1; break; }
+            lo[k] = x < 0 ? 0 : (int)x, hi[k] = y > N1 - 1 ? N1 - 1 : (int)y;
+        }
+        if (out) continue;
+        for (int c = lo[2]; c <= hi[2]; c++)
+            for (int bb = lo[1]; bb <= hi[1]; bb++)
+                for (int a = lo[0]; a <= hi[0]; a++) {
+                    const double x = (double)(og[0] + a) * h - b[0], y = (double)(og[1] + bb) * h - b[1], z = (double)(og[2] + c) * h - b[2];
+                    double *u = U + (size_t)a + (size_t)N1 * ((size_t)bb + (size_t)N1 * (size_t)c);
+#if defined(MK_MUTATE) && MK_MUTATE == 2840 /* the last ball, not the nearest */
+                    *u = sqrt(x * x + y * y + z * z) - b[3];
+#else
+                    *u = fmin(*u, sqrt(x * x + y * y + z * z) - b[3]);
+#endif
+                }
+    }
+}
+
 /* one build: the field on the tiles, the surface, pieces, decimation; out empty when nothing is solid. -1: no memory */
-static inline int mk_refit_build_(const double *V, const int *T, int nt, const mk_refit_src_ *S, const mk_refit_obj *room, int nroom, const mk_refit_opts *o,
+static inline int mk_refit_build_(const double *V, const int *T, int nt, mk_refit_src_ *S, const mk_refit_obj *room, int nroom, const mk_refit_opts *o,
                                   const double *lo, const double *hi, double h, double gap, double grow, mk_gmesh *out, long *ntiles, long *nnodes, double *dropped)
 {
     enum { TC = MK_REFIT_TILE, NB = (MK_REFIT_TILE + 8 + 2 * MK_REFIT_SNAP_HALO_) / 8 };
@@ -719,14 +1224,18 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
         if (use[i]) ul[j++] = i;
     free(use);
     int fail = 0;
+    /* the same build with more balls: a tile none of the new ones reaches is as it was */
+    const int again = S->tile && S->ntile == nu && S->tgap == gap && S->tgrow == grow;
+    if (!again) mk_refit_tiles_free_(S);
     MK_OMP_(omp parallel)
     {
         float *G = malloc(sizeof *G * (size_t)N1 * N1 * N1);
         int *tn = malloc(sizeof *tn * (size_t)(nroom + 1)), *wl = malloc(sizeof *wl * (size_t)(nroom + 1));
         signed char *bw = malloc((size_t)NB * NB * NB * (size_t)(nroom + 1)), *wc = malloc((size_t)(nroom + 1));
+        double *U = S->nball ? malloc(sizeof *U * (size_t)N1 * N1 * N1) : NULL;
         MK_OMP_(omp for schedule(dynamic, 1))
         for (long u = 0; u < nu; u++) {
-            if (!G || !tn || !wl || !bw || !wc) {
+            if (!G || !tn || !wl || !bw || !wc || (S->nball && !U)) {
                 MK_OMP_(omp atomic write)
                 fail = 1;
                 continue;
@@ -736,6 +1245,22 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
             double tl[3], th[3];
             int ntn = 0, any = 0;
             for (int k = 0; k < 3; k++) og[k] = L0[k] + t3[k] * TC - halo, tl[k] = (double)og[k] * h, th[k] = (double)(og[k] + N1 - 1) * h;
+            nn[u] = (long)N1 * N1 * N1;
+            if (again) {
+                int touched = 0;
+                for (long j = S->tball; j < S->nball && !touched; j++) {
+                    const double *b = S->ball + 4 * j, r = b[3] + 3 * h;
+                    touched = 1;
+                    for (int k = 0; k < 3; k++) touched &= b[k] + r >= tl[k] && b[k] - r <= th[k];
+                }
+#if defined(MK_MUTATE) && MK_MUTATE == 2834 /* every tile taken as it was */
+                touched = 0;
+#endif
+                if (!touched) {
+                    sl[u] = S->tile[u], memset(&S->tile[u], 0, sizeof S->tile[u]);
+                    continue;
+                }
+            }
             for (int j = 0; j < nroom; j++) {
                 int m = 1;
                 for (int k = 0; k < 3; k++) m &= room[j].lo[k] - band <= th[k] && tl[k] <= room[j].hi[k] + band;
@@ -767,6 +1292,7 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
 #endif
                     }
             memset(bw, -2, (size_t)NB * NB * NB * (size_t)(ntn ? ntn : 1));
+            if (U) mk_refit_ball_tile_(S, og, N1, h, U);
             for (int c = 0; c < N1; c++)
                 for (int b = 0; b < N1; b++) {
                     int sc = -1; /* the source's inside state carried from the node before, when that one lay over h from it */
@@ -791,6 +1317,11 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
                                 d = (s > 0 ? fmin(sd, dd - s) : sd) - grow, sc = dd > hc ? in : -1;
                             }
                         }
+#if defined(MK_MUTATE) && MK_MUTATE == 2843 /* the balls left as they are while the part grows */
+                        if (U) d = fmin(d, U[(size_t)a + (size_t)N1 * ((size_t)b + (size_t)N1 * (size_t)c)]);
+#else
+                        if (U) d = fmin(d, U[(size_t)a + (size_t)N1 * ((size_t)b + (size_t)N1 * (size_t)c)] - grow);
+#endif
                         if (d < 2 * h)
                             for (int j = 0; j < ntn; j++) {
                                 const mk_refit_obj *w = room + tn[j];
@@ -834,7 +1365,6 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
                         any |= g < 0;
                     }
                 }
-            nn[u] = (long)N1 * N1 * N1;
             if (!any) continue;
             const int nd[3] = {N1, N1, N1};
 #if defined(MK_MUTATE) && MK_MUTATE == 2578
@@ -859,7 +1389,7 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
             for (size_t x = 0; x < (size_t)sl[u].nv; x++)
                 for (int k = 0; k < 3; k++) sl[u].V[3 * x + k] += (double)(t3[k] * TC); /* lattice units from L0, the same bits in each tile */
         }
-        free(G), free(tn), free(wl), free(bw), free(wc);
+        free(G), free(tn), free(wl), free(bw), free(wc), free(U);
     }
     long tv = 0, tt = 0;
     for (long u = 0; u < nu; u++) tv += sl[u].nv, tt += sl[u].nt, *nnodes += nn[u];
@@ -883,9 +1413,10 @@ static inline int mk_refit_build_(const double *V, const int *T, int nt, const m
             for (size_t x = 0; x < 3 * (size_t)sl[u].nt; x++) RT[3 * (size_t)rnt + x] = sl[u].T[x] + rnv;
             rnv += sl[u].nv, rnt += sl[u].nt;
         }
-        mk_gmesh_free(&sl[u]);
     }
-    free(sl), free(ul), free(nn);
+    free(ul), free(nn);
+    mk_refit_tiles_free_(S);
+    S->tile = sl, S->ntile = nu, S->tball = S->nball, S->tgap = gap, S->tgrow = grow;
     if (fail) { free(RV), free(RT); return -1; }
     if (!rnt) { free(RV), free(RT); return 0; }
 #if !(defined(MK_MUTATE) && MK_MUTATE == 416) /* 416: the tiles not welded: the surface open on every tile face */
@@ -1127,19 +1658,143 @@ static inline int mk_refit_edge_(mk_gmesh *m, mk_refit_report *C, double *area, 
     return 0;
 }
 
-/* Refits the source (V[3 nv], T[3 nt]) clear of room[0 .. nroom) under o (NULL: mk_refit_defaults in metres) into out
-   (malloc'd, free with mk_gmesh_free; empty when nothing was built). Returns rep->status (MK_REFIT_OK, MK_REFIT_CONTACT,
-   MK_REFIT_BAD, MK_REFIT_EMPTY), or -1 for bad arguments (no face, an index out of range, a coordinate not finite, an
-   option out of range, a lattice too fine for the part: over 2^20 tiles or a node past 2^52 h from 0 along an axis) or
-   no memory, with out empty. Options h through grow_tol must be finite. rep may be NULL. With edge 0 the target fields are not read; otherwise edge must be
-   positive and finite or MK_REFIT_EDGE_PART (then 0 < edge_lo <= edge_hi, finite), edge_dist and edge_long at least 0
-   and finite times the largest edge asked, edge_margin in [0, 1]. */
-static inline int mk_refit(const double *V, int nv, const int *T, int nt, const mk_refit_obj *room, int nroom, const mk_refit_opts *o, mk_gmesh *out,
-                           mk_refit_report *rep)
+/* The pieces of m the decimation took under vmin dropped, as the next call would; only where a piece is under `thin` + 2 h (that
+   call returns such a surface as it is). -1 for no memory. */
+static inline int mk_refit_small_(mk_gmesh *m, const double *lo, const mk_refit_opts *o, double h, double *dropped)
+{
+    if (!m->nt || !(o->vmin > 0)) return 0;
+    int *par = malloc(sizeof *par * (size_t)m->nv), ret = 0, thin = 0, small = 0;
+    double *v = calloc((size_t)m->nv, 2 * sizeof *v), *a = v ? v + m->nv : NULL;
+    unsigned char *keep = malloc((size_t)m->nt);
+    if (!par || !v || !keep) { free(par), free(v), free(keep); return -1; }
+    for (int i = 0; i < m->nv; i++) par[i] = i;
+    for (int t = 0; t < m->nt; t++) {
+        const int x = mk_refit_uf_(par, m->T[3 * (size_t)t]);
+        for (int k = 1; k < 3; k++) {
+            const int y = mk_refit_uf_(par, m->T[3 * (size_t)t + k]);
+            if (x != y) par[y] = x;
+        }
+    }
+    for (int t = 0; t < m->nt; t++) {
+        const double *p = m->V + 3 * (size_t)m->T[3 * (size_t)t], *q = m->V + 3 * (size_t)m->T[3 * (size_t)t + 1], *r = m->V + 3 * (size_t)m->T[3 * (size_t)t + 2];
+        const double u[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]}, w[3] = {r[0] - p[0], r[1] - p[1], r[2] - p[2]};
+        const double x = u[1] * w[2] - u[2] * w[1], y = u[2] * w[0] - u[0] * w[2], z = u[0] * w[1] - u[1] * w[0];
+        const int c = mk_refit_uf_(par, m->T[3 * (size_t)t]);
+        v[c] += mk_refit_vol6_(m->V, m->T, t, lo) / 6, a[c] += 0.5 * sqrt(x * x + y * y + z * z);
+    }
+    for (int i = 0; i < m->nv; i++)
+        if (par[i] == i) thin |= 2 * fabs(v[i]) < (o->thin + 2 * h) * a[i], small |= v[i] > 0 && v[i] < o->vmin;
+#if defined(MK_MUTATE) && MK_MUTATE == 3345 /* a piece the decimation took under vmin delivered */
+    small = 0;
+#endif
+    if (thin && small) {
+        for (int t = 0; t < m->nt; t++) {
+            const double x = v[mk_refit_uf_(par, m->T[3 * (size_t)t])];
+            keep[t] = !(x > 0 && x < o->vmin);
+        }
+        for (int i = 0; i < m->nv; i++)
+            if (par[i] == i && v[i] > 0 && v[i] < o->vmin) *dropped += v[i];
+        ret = mk_refit_compact_(m->V, &m->nv, m->T, &m->nt, keep);
+    }
+    free(par), free(v), free(keep);
+    return ret;
+}
+/* 1 when every piece is closed, none crosses or touches another (faces nearer than 1e-6 h: two pieces face on face, or the same
+   piece twice, cross nowhere) and none lies inside another; cavities kept under MK_REFIT_PARITY: an inward piece lies in an
+   odd number of others, an outward one in an even number. 0 when not, -1 for no memory. */
+static inline int mk_refit_apart_(const mk_refit_src_ *S, const double *V, const mk_refit_opts *o, double h)
+{
+    if (S->ncl != S->nc) return 0;
+    const double eps = 1e-6 * h;
+    mk_refit_obj *w = calloc((size_t)S->nc, sizeof *w);
+    int *deep = calloc((size_t)S->nc, sizeof *deep), ret = 1;
+    if (!w || !deep) ret = -1;
+    for (int c = 0; c < S->nc && ret > 0; c++) {
+        w[c].V = V, w[c].T = S->Tc + 3 * (size_t)S->cstart[c], w[c].nt = S->ccount[c];
+        memcpy(w[c].lo, S->cbox[c], sizeof w[c].lo), memcpy(w[c].hi, S->cbox[c] + 3, sizeof w[c].hi);
+    }
+    for (int c = 0; c < S->nc && ret > 0; c++)
+        for (int j = 0; j < c && ret > 0; j++) {
+            int meet = 1;
+            for (int k = 0; k < 3; k++) meet &= w[c].lo[k] <= w[j].hi[k] + eps && w[j].lo[k] <= w[c].hi[k] + eps;
+            if (!meet) continue;
+            const int two[2] = {c, j};
+            for (int i = 0; i < 2 && ret > 0; i++) { /* under MK_REFIT_PARITY the pieces have no tree of their own */
+                mk_refit_obj *x = &w[two[i]];
+                if (!x->B.nt && S->PB) x->B = S->PB[two[i]];
+                else if (!x->B.nt && mk_bvh_build(&x->B, V, x->T, x->nt)) ret = -1;
+            }
+            if (ret < 0) break;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 3340) /* pieces that touch kept as they are */
+            double g2 = (double)INFINITY;
+            const long n = mk_refit_cross_(w[c].nt < w[j].nt ? &w[c] : &w[j], w[c].nt < w[j].nt ? &w[j] : &w[c], eps, &g2);
+            if (n) ret = n < 0 ? -1 : 0;
+            else if (g2 <= eps * eps) ret = 0;
+#endif
+            for (int i = 0; i < 2 && ret > 0; i++) {
+                const mk_refit_obj *x = &w[two[i]], *y = &w[two[1 - i]];
+                const double *p = V + 3 * (size_t)x->T[0];
+                int in = 1;
+                for (int k = 0; k < 3; k++) in &= p[k] >= y->lo[k] && p[k] <= y->hi[k];
+#if defined(MK_MUTATE) && MK_MUTATE == 2845 /* a piece inside another kept */
+                (void)in;
+#elif defined(MK_MUTATE) && MK_MUTATE == 3341 /* in another's box read as inside it under MK_REFIT_PARITY */
+                deep[two[i]] += in && (!S->PB || mk_bvh_inside(&y->B, p));
+#else
+                deep[two[i]] += in && mk_bvh_inside(&y->B, p);
+#endif
+            }
+        }
+    for (int c = 0; c < S->nc && ret > 0; c++) {
+        const double v = S->cv[S->vlab[w[c].T[0]]];
+#if defined(MK_MUTATE) && MK_MUTATE == 3342 /* a kept cavity built again at every call */
+        if (deep[c] || v < 0) ret = 0;
+        (void)o;
+#else
+        if (S->sign == MK_REFIT_PARITY && o->keep_voids ? (v < 0) != (deep[c] & 1) : deep[c] || v < 0) ret = 0;
+#endif
+    }
+    if (w && !S->PB)
+        for (int c = 0; c < S->nc; c++) mk_bvh_free(&w[c].B);
+    free(w), free(deep);
+    return ret;
+}
+/* The source itself as the result, when it already is one: closed, uncrossed, outward (but for cavities kept), its pieces
+   over vmin, clear by the clearance asked. 1 with *m filled, 0 when it is not, -1 for no memory. */
+static inline int mk_refit_asis_(const mk_refit_src_ *S, const double *V, int nv, const int *T, int nt, const mk_refit_obj *room, int nroom,
+                                 const mk_refit_opts *o, const double *lo, double h, double gap, mk_gmesh *m, mk_refit_report *C, double *area)
+{
+    memset(m, 0, sizeof *m);
+#if defined(MK_MUTATE) && MK_MUTATE == 2844 /* a piece under vmin kept */
+    for (int c = 0; c < S->nc; c++)
+        if (S->cv[c] == 0) return 0;
+#else
+    for (int c = 0; c < S->nc; c++)
+        if (!(S->cv[c] >= o->vmin && S->cv[c] > 0) && !(S->cv[c] < 0)) return 0; /* the inward ones: mk_refit_apart_ */
+#endif
+    const int apart = mk_refit_apart_(S, V, o, h);
+    if (apart <= 0) return apart;
+    m->nv = nv, m->nt = nt;
+    m->V = malloc(sizeof *m->V * 3 * (size_t)nv), m->T = malloc(sizeof *m->T * 3 * (size_t)nt);
+    if (!m->V || !m->T) { mk_gmesh_free(m); return -1; }
+    memcpy(m->V, V, sizeof *V * 3 * (size_t)nv), memcpy(m->T, T, sizeof *T * 3 * (size_t)nt);
+    if (mk_refit_compact_(m->V, &m->nv, m->T, &m->nt, NULL) || mk_refit_judge_(m, V, nv, S, room, nroom, o, lo, h, gap, 0, C, area)) { mk_gmesh_free(m); return -1; }
+#if defined(MK_MUTATE) && MK_MUTATE == 2846 /* a source nearer an obstacle than the gap kept */
+    if (C->status != MK_REFIT_OK) { mk_gmesh_free(m); return 0; }
+#else
+    if (C->status != MK_REFIT_OK || (C->obstacles && C->least_gap < fmin(fmax(o->gap, o->gap_ok), o->reach))) { mk_gmesh_free(m); return 0; }
+#endif
+    return 1;
+}
+
+/* one call of mk_refit; *settled 0: the next call may give another surface (a wider gap than it starts with, or the repeats ran out) */
+static inline int mk_refit_once_(const double *V, int nv, const int *T, int nt, const mk_refit_obj *room, int nroom, const mk_refit_opts *o, mk_gmesh *out,
+                                 mk_refit_report *rep, int *settled)
 {
     mk_refit_opts od;
     mk_refit_report R;
     memset(&R, 0, sizeof R), R.worst = -1, R.status = MK_REFIT_EMPTY;
+    *settled = 1;
     if (rep) *rep = R;
     if (!out) return -1;
     memset(out, 0, sizeof *out);
@@ -1159,7 +1814,11 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
         !isfinite(o->grow_max) || !isfinite(o->reach) || !(o->edge >= 0 || o->edge == MK_REFIT_EDGE_PART) || !isfinite(o->edge))
 #endif
         return -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 2848 /* legacy_shell 2 taken */
     if (!mk_refit_snap_valid_(o->snap)) return -1;
+#else
+    if (!mk_refit_snap_valid_(o->snap) || (o->legacy_shell != 0 && o->legacy_shell != 1)) return -1;
+#endif
     o = mk_refit_clearance_(o, &od);
     if (o->edge != 0) { /* a target edge: the part's bounds, and the decimation's (finite at the largest edge asked) */
         const double emax = o->edge > 0 ? o->edge : o->edge_hi;
@@ -1220,7 +1879,7 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
         S.s[c] = S.co[c] ? fmax(o->shell, o->shell_h * h) : 0;
         (void)thick;
 #else
-        S.s[c] = S.co[c] ? fmax(o->shell, o->shell_h * h) : thick < o->thin ? h : 0;
+        S.s[c] = S.co[c] ? fmax(o->shell, o->shell_h * h) : o->legacy_shell && thick < o->thin ? h : 0;
 #endif
     }
     R.pieces_in = S.nc, R.open_in = S.nc - S.ncl, R.vol_in = vol, R.h = h;
@@ -1252,11 +1911,59 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
     int bok = 0, ret = 0;
     double bv = 0, g_fit = 0, g_over = (double)INFINITY; /* the largest grow at or under the target, the least over it */
     mk_refit_report B = R;
+    /* thin places are looked for, on a lattice a build takes */
+#if defined(MK_MUTATE) && MK_MUTATE == 2849 /* looked for under the old shell too */
+    int places = o->thin > 0 && S.ncl && isfinite(1e3 * h * h);
+#else
+    int places = !o->legacy_shell && o->thin > 0 && S.ncl && isfinite(1e3 * h * h);
+#endif
+    for (int k = 0; k < 3; k++) places &= lo[k] / h > -0x1p52 && hi[k] / h < 0x1p52 && (hi[k] - lo[k]) / h < (double)MK_REFIT_TILE * (1L << 20);
+    double at = -1; /* the gap the balls were placed for */
+    int pass = 0;
+#if defined(MK_MUTATE) && MK_MUTATE == 3343 /* what a coarser dec_h or snap loses of a ball asked for again at every call */
+    S.more = 0;
+#else
+    S.more = fmax(0, o->dec_h - 0.2) + fmax(0, o->snap);
+#endif
     for (int tryn = 0; tryn < ntry; tryn++) {
         mk_gmesh m;
+        const double asked = fmin(gap, fmax(o->gap, o->gap_ok));
+        if (places && gap != at) {
+            int none = 0; /* looked at with each try's gap: a surface an earlier call built at a wider one is kept at that one */
+#if defined(MK_MUTATE) && MK_MUTATE == 3344 /* looked at with the first gap only */
+            const int look = !tryn;
+#else
+            const int look = 1;
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2850 /* a surface to keep held to the floor of one to build */
+            if (look && mk_refit_balls_(&S, V, room, nroom, o->thin, h, asked, gap, 0, MK_REFIT_MAKE_, &none)) { ret = -1; break; }
+#else
+            if (look && mk_refit_balls_(&S, V, room, nroom, o->thin, h, asked, gap, 0, MK_REFIT_KEEP_, &none)) { ret = -1; break; }
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 2851 /* kept although a volume is asked for */
+            if (none && E == 0) {
+#else
+            if (none && E == 0 && !(vol < target * (1 - o->grow_tol))) {
+#endif
+                mk_refit_report C = R;
+                double area;
+                const int done = mk_refit_asis_(&S, V, nv, T, nt, room, nroom, o, lo, h, gap, &m, &C, &area);
+                if (done < 0) { ret = -1; break; }
+                if (done) {
+                    C.gap = gap, C.edge_out = C.edge_fine = mk_refit_eqedge_(area, m.nt), C.vol_fine = C.vol_out, C.gap_fine = C.least_gap;
+                    mk_gmesh_free(&best);
+                    R.tries = tryn + 1, best = m, B = C;
+                    break;
+                }
+            }
+            if (mk_refit_balls_(&S, V, room, nroom, o->thin, h, gap, gap, 1, MK_REFIT_MAKE_, &none)) { ret = -1; break; }
+            at = gap;
+        }
         long ntl, nnd;
         double drop;
         if (mk_refit_build_(V, T, nt, &S, room, nroom, &ob, lo, hi, h, gap, grow, &m, &ntl, &nnd, &drop)) { ret = -1; break; }
+        if (places && mk_refit_small_(&m, lo, o, h, &drop)) { mk_gmesh_free(&m); ret = -1; break; }
+        if (!places || pass >= MK_REFIT_PASSES_) mk_refit_tiles_free_(&S);
         R.tries = tryn + 1;
         if (!m.nt) {
             mk_gmesh_free(&m);
@@ -1267,6 +1974,29 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
         C.gap = gap, C.grow = grow, C.tiles = ntl, C.nodes = nnd, C.dropped = drop;
         double area;
         if (mk_refit_judge_(&m, V, nv, &S, room, nroom, o, lo, h, gap, grow, &C, &area)) { mk_gmesh_free(&m); ret = -1; break; }
+        /* the build looked at a little harder than the next call will, then exactly as it will; what is thin in it gets its ball and the source is
+           built again with all of them */
+#if defined(MK_MUTATE) && MK_MUTATE == 2852 /* not looked at */
+        if (0) {
+#else
+        if (places && C.status == MK_REFIT_OK && pass < MK_REFIT_PASSES_) {
+#endif
+            mk_refit_src_ Q;
+            int none;
+            if (mk_refit_src_init_(&Q, m.V, m.nv, m.T, m.nt, lo, o->sign)) { mk_gmesh_free(&m); ret = -1; break; }
+            Q.more = S.more;
+            int bad = mk_refit_balls_(&Q, m.V, room, nroom, o->thin, h, asked, gap, 0, MK_REFIT_KEEP_ + 0.02, &none);
+            if (!bad && !Q.nball) bad = mk_refit_balls_(&Q, m.V, room, nroom, o->thin, h, asked, gap, 0, MK_REFIT_KEEP_, &none);
+            const long add = bad ? 0 : Q.nball;
+            if (add) {
+                double *b = realloc(S.ball, sizeof *b * 4 * (size_t)(S.nball + add));
+                if (b) memcpy(b + 4 * S.nball, Q.ball, sizeof *b * 4 * (size_t)add), S.ball = b, S.nball += add;
+                else bad = 1;
+            }
+            mk_refit_src_free_(&Q);
+            if (bad) { mk_gmesh_free(&m); ret = -1; break; }
+            if (add) { mk_gmesh_free(&m), pass++, tryn--; continue; }
+        }
         C.edge_out = C.edge_fine = mk_refit_eqedge_(area, m.nt), C.vol_fine = C.vol_out, C.gap_fine = C.least_gap;
         if (E > 0 && C.status == MK_REFIT_OK && mk_refit_edge_(&m, &C, &area, E, V, nv, &S, room, nroom, o, lo, h, gap, grow)) { /* from a clear build only */
             mk_gmesh_free(&m);
@@ -1310,6 +2040,66 @@ static inline int mk_refit(const double *V, int nv, const int *T, int nt, const 
     if (ret < 0) { mk_gmesh_free(&best); return -1; }
     *out = best;
     if (rep) *rep = B;
+    *settled = !places || E > 0 || target > 0 || B.status != MK_REFIT_OK || (R.tries == 1 && pass < MK_REFIT_PASSES_);
     return B.status;
+}
+/* Refits the source (V[3 nv], T[3 nt]) clear of room[0 .. nroom) under o (NULL: mk_refit_defaults in metres) into out
+   (malloc'd, free with mk_gmesh_free; empty when nothing was built). Returns rep->status (MK_REFIT_OK, MK_REFIT_CONTACT,
+   MK_REFIT_BAD, MK_REFIT_EMPTY), or -1 for bad arguments (no face, an index out of range, a coordinate not finite, an
+   option out of range, a lattice too fine for the part: over 2^20 tiles or a node past 2^52 h from 0 along an axis) or
+   no memory, with out empty. Options h through grow_tol must be finite. rep may be NULL. With edge 0 the target fields are not read; otherwise edge must be
+   positive and finite or MK_REFIT_EDGE_PART (then 0 < edge_lo <= edge_hi, finite), edge_dist and edge_long at least 0
+   and finite times the largest edge asked, edge_margin in [0, 1]. */
+static inline int mk_refit(const double *V, int nv, const int *T, int nt, const mk_refit_obj *room, int nroom, const mk_refit_opts *o, mk_gmesh *out,
+                           mk_refit_report *rep)
+{
+    mk_refit_report R, Q;
+    mk_refit_opts od;
+    int settled, moved = 0, bad = 0;
+    const int s = mk_refit_once_(V, nv, T, nt, room, nroom, o, out, &R, &settled);
+    if (rep) *rep = R;
+#if defined(MK_MUTATE) && MK_MUTATE == 3346 /* an unsettled result left to the next call */
+    settled = 1;
+#endif
+    for (int i = 0; i < 3 && !settled; i++) { /* what the next call would give, until it gives the same */
+        mk_gmesh n;
+        const int x = mk_refit_once_(out->V, out->nv, out->T, out->nt, room, nroom, o, &n, &Q, &settled);
+#if defined(MK_MUTATE) && MK_MUTATE == 3348 /* the first call's report left beside an error */
+        if (x < 0) { mk_gmesh_free(out); return -1; }
+#else
+        if (x < 0) { bad = 1; break; }
+#endif
+        if (x != MK_REFIT_OK || (n.nv == out->nv && n.nt == out->nt && !memcmp(n.V, out->V, sizeof *n.V * 3 * (size_t)n.nv) && !memcmp(n.T, out->T, sizeof *n.T * 3 * (size_t)n.nt))) {
+            mk_gmesh_free(&n);
+            break;
+        }
+        mk_gmesh_free(out);
+        *out = n, moved = 1, R.gap = Q.gap, R.dropped += Q.dropped;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 3349) /* the first call's spacing reported, not the surface's */
+        R.h = Q.h;
+#endif
+        if (Q.tiles) R.tiles = Q.tiles, R.nodes = Q.nodes;
+    }
+    if (moved && !bad) { /* the report of the last surface against the source given */
+        double lo[3] = {(double)INFINITY, (double)INFINITY, (double)INFINITY}, area;
+        mk_refit_src_ S;
+        if (!o) mk_refit_defaults(&od, 1e-3), o = &od;
+        o = mk_refit_clearance_(o, &od);
+        for (size_t q = 0; q < 3 * (size_t)nt; q++)
+            for (int k = 0; k < 3; k++) lo[k] = fmin(lo[k], V[3 * (size_t)T[q] + k]);
+        bad = mk_refit_src_init_(&S, V, nv, T, nt, lo, o->sign);
+        if (!bad) bad = mk_refit_judge_(out, V, nv, &S, room, nroom, o, lo, R.h, R.gap, R.grow, &R, &area), mk_refit_src_free_(&S);
+        if (!bad) {
+            R.edge_out = R.edge_fine = mk_refit_eqedge_(area, out->nt), R.vol_fine = R.vol_out, R.gap_fine = R.least_gap;
+            if (rep) *rep = R;
+            return R.status;
+        }
+    }
+    if (bad) { /* no memory: nothing delivered, nothing reported */
+        mk_gmesh_free(out);
+        if (rep) memset(rep, 0, sizeof *rep), rep->worst = -1, rep->status = MK_REFIT_EMPTY;
+        return -1;
+    }
+    return s;
 }
 #endif

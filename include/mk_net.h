@@ -333,6 +333,123 @@ static inline int mk_net_deembed(int n, const double complex *left, const double
     return rc;
 }
 
+typedef struct {
+    double complex gamma;                  /* Np/m + i rad/m */
+    double complex factor, inverse_factor; /* estimates of exp(-gamma * delta_m) */
+} mk_net_two_line_result;
+
+/* Two lengths of the same single-mode reciprocal line with the same left fixture and
+   the same right fixture. S uses [S11,S12,S21,S22] in both matrices, with consistent
+   wave references. delta_m is long length minus short length, in m. The closest
+   complex gamma to gamma_hint chooses the traveling wave and whole phase turns
+   (a line model or a preceding frequency can supply the hint). Marks (1991),
+   pp. 1206-1208, eqs. 5-11 and 24-27: factor is the selected characteristic value
+   of T_long / T_short, inverse_factor is the reciprocal of the other one. The
+   logarithm of their arithmetic mean gives gamma, with propagation exp(-gamma*l).
+   Returns -1 without changing out for invalid or unrepresentable data, isolation,
+   unresolved roots (relative gap at the square-root roundoff scale), or a tied hint.
+   Low-loss lines near a half-wave length difference amplify measurement errors. */
+static inline int mk_net_two_line(const double complex *s_short, const double complex *s_long,
+                                  double delta_m, double complex gamma_hint, mk_net_two_line_result *out)
+{
+    const double turn = 6.283185307179586476925286766559;
+    if (!s_short || !s_long || !out || !(delta_m > 0) || !isfinite(delta_m)) return -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 4022
+    out->gamma = 0;
+#endif
+    double complex hint = gamma_hint * delta_m;
+    if (!mk_net_finite_(hint) || fabs(cimag(hint)) >= turn / DBL_EPSILON) return -1;
+    /* det(T_long - x T_short), after clearing the transmission denominators, is
+       a*x^2 - b*x + c. The six entries below are sufficient: no division by a
+       weak transmission or subtraction of large transfer-matrix determinants. */
+    double complex z[6] = {s_short[2],s_short[1],s_long[2],s_long[1],
+                           s_long[0]-s_short[0],s_long[3]-s_short[3]};
+#if defined(MK_MUTATE) && MK_MUTATE == 4012
+    z[2] = s_long[1]; z[3] = s_long[2];
+#endif
+    double scale = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (!mk_net_finite_(z[i]) || (i < 4 && z[i] == 0)) return -1;
+        scale = fmax(scale, fmax(fabs(creal(z[i])),fabs(cimag(z[i]))));
+    }
+#if !(defined(MK_MUTATE) && MK_MUTATE == 4018)
+    int ex = -ilogb(scale);
+    for (int i = 0; i < 6; ++i)
+        z[i] = mk_net_value_(scalbn(creal(z[i]),ex),scalbn(cimag(z[i]),ex));
+#endif
+    double complex a = z[2]*z[1], c = z[3]*z[0];
+    double complex s = z[0]*z[1], l = z[2]*z[3], r = z[4]*z[5];
+#if defined(MK_MUTATE) && MK_MUTATE == 4011
+    r = 0;
+#endif
+    double complex b = s+l-r;
+    /* (s-l)^2-r*(2*(s+l)-r) is b*b-4*a*c, retaining a small line difference.
+       Choose the larger quadratic numerator; use the product of the roots for
+       the smaller one, including when it lies many orders below unity. */
+    double complex d = csqrt((s-l)*(s-l) - r*(2*(s+l)-r));
+#if !(defined(MK_MUTATE) && MK_MUTATE == 4019)
+    if (!(cabs(d) > sqrt(DBL_EPSILON)*(cabs(b) + 2*sqrt(cabs(a))*sqrt(cabs(c))))) return -1;
+#endif
+    if (cabs(b+d) < cabs(b-d)) d = -d;
+    double complex q = 0.5*(b+d);
+    if (q == 0 || a == 0 || c == 0) return -1;
+    double complex u = c/q, v = a/q;
+#if defined(MK_MUTATE) && MK_MUTATE == 4017
+    u = (0.5*(b-d))/a;
+#endif
+    if (!mk_net_finite_(u) || !mk_net_finite_(v) || u == 0 || v == 0) return -1;
+    double complex mean = 0.5*u + 0.5*v;
+    if (mean == 0) return -1;
+    /* In the opposite assignment the mean is (1/u+1/v)/2 = mean/(u*v).
+       Compare in log coordinates before inverting either possibly tiny factor. */
+    double complex g[2];
+    g[0] = -clog(mean);
+    g[1] = g[0] + clog(u) + clog(v);
+    double dist[2], hphase = remainder(cimag(hint),turn);
+    for (int k = 0; k < 2; ++k)
+        dist[k] = hypot(creal(g[k])-creal(hint),remainder(cimag(g[k])-hphase,turn));
+    if (!isfinite(dist[0]) || !isfinite(dist[1])) return -1;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 4020)
+    if (fabs(dist[0]-dist[1]) <= 8*DBL_EPSILON*fmax(1,fmax(dist[0],dist[1]))) return -1;
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 4016
+    if (0) {
+#else
+    if (dist[1] < dist[0]) {
+#endif
+        u = q/a; v = q/c;
+        if (!mk_net_finite_(u) || !mk_net_finite_(v)) return -1;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 4013
+    mean = u;
+#else
+    mean = 0.5*u + 0.5*v;
+#endif
+    if (mean == 0) return -1;
+    double complex principal = -clog(mean);
+    double phase = cimag(principal);
+#if !(defined(MK_MUTATE) && MK_MUTATE == 4021)
+    if (0.5*turn - fabs(remainder(phase-hphase,turn)) <= 8*DBL_EPSILON*turn) return -1;
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 4014)
+    phase += turn*round((cimag(hint)-phase)/turn);
+#endif
+    double complex gamma = mk_net_value_(creal(principal),phase);
+#if defined(MK_MUTATE) && MK_MUTATE == 4024
+    gamma = mk_net_value_(creal(principal),fabs(phase));
+#endif
+#if !(defined(MK_MUTATE) && MK_MUTATE == 4015)
+    gamma /= delta_m;
+#endif
+    if (!mk_net_finite_(gamma)) return -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 4023
+    *out = (mk_net_two_line_result){gamma,v,u};
+#else
+    *out = (mk_net_two_line_result){gamma,u,v};
+#endif
+    return 0;
+}
+
 /* Largest singular value at one frequency. <= 1 is physical passivity for power waves
    with positive reference resistances. Convert complex pseudo-waves to that basis first. */
 static inline double mk_net_passivity(int n, const double complex *s)

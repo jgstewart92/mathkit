@@ -82,6 +82,8 @@ typedef struct {
     void (*step)(void *, mk_fdtd *, int);
     void (*release)(void *);
     void (*load)(const void *, const mk_fdtd *, double *);
+    double (*area)(const void *, int, size_t); /* exposed fraction of an electric dual face */
+    int (*edge)(const void *, int, size_t); /* tangential edge of a two-sided sheet */
 } mk_fdtd_effect_;
 
 enum { MK_FDTD_PRE_E_, MK_FDTD_POST_E_, MK_FDTD_END_ };
@@ -104,6 +106,7 @@ struct mk_fdtd {
     double *electric_;            /* loaded E coefficients; storage_ keeps the base pair */
     int inside_lo_[3], inside_hi_[3];
     mk_fdtd_runs_ *runs_;
+    mk_fdtd_effect_ metal_, sheet_;
 };
 
 static inline size_t mk_fdtd_index(const mk_fdtd *s, int i, int j, int k)
@@ -118,6 +121,8 @@ static inline void mk_fdtd_free(mk_fdtd *s)
     if (s->material_.release) s->material_.release(s->material_.ctx);
 #endif
     if (s->wall_.release) s->wall_.release(s->wall_.ctx);
+    if (s->metal_.release) s->metal_.release(s->metal_.ctx);
+    if (s->sheet_.release) s->sheet_.release(s->sheet_.ctx);
     free(s->electric_);
     free(s->storage_);
     free(s->geometry_);
@@ -129,12 +134,16 @@ static inline void mk_fdtd_free(mk_fdtd *s)
 
 static inline void mk_fdtd_effects_(mk_fdtd *s, int phase)
 {
+    /* The metal law scales H by its exterior path only across the E curl. */
+    if (phase == MK_FDTD_POST_E_ && s->metal_.step) s->metal_.step(s->metal_.ctx, s, phase);
     if (s->material_.step) s->material_.step(s->material_.ctx, s, phase);
 #if defined(MK_MUTATE) && MK_MUTATE == 2447
     if (!s->material_.step && s->wall_.step) s->wall_.step(s->wall_.ctx, s, phase);
 #else
     if (s->wall_.step) s->wall_.step(s->wall_.ctx, s, phase);
 #endif
+    if (s->sheet_.step) s->sheet_.step(s->sheet_.ctx, s, phase);
+    if (phase != MK_FDTD_POST_E_ && s->metal_.step) s->metal_.step(s->metal_.ctx, s, phase);
 }
 
 static inline int mk_fdtd_valid_(const mk_fdtd *s, int c, const int q[3])
@@ -603,13 +612,14 @@ static inline void mk_fdtd_interior_row_(mk_fdtd *s, int magnetic, int a, int i,
     }
 }
 
-static inline void mk_fdtd_plane_(mk_fdtd *s, int magnetic, int a, int i)
+static inline void mk_fdtd_rows_(mk_fdtd *s, int magnetic, int a, int i, int begin, int limit)
 {
     int mid_x = magnetic ? a != 0 : a == 0;
     int end_y = s->n[1] + (magnetic ? a == 1 : a != 1);
     int end_z = s->n[2] + (magnetic ? a == 2 : a != 2);
     if (i > s->n[0]-mid_x) return;
-    for (int j = 0; j < end_y; ++j) {
+    if (limit < end_y) end_y = limit;
+    for (int j = begin; j < end_y; ++j) {
         int low = a == 2 ? 0 : s->inside_lo_[2];
         int high = a == 2 ? end_z : s->inside_hi_[2];
         /* The curl never differentiates along the component's own axis. */
@@ -663,16 +673,16 @@ static inline void mk_fdtd_phase_(mk_fdtd *s, int magnetic)
     if (magnetic) {
         MK_OMP_(omp parallel for schedule(static) if(s->sites >= 4096 && s->n[0] > 1))
         for (int i = 0; i <= s->n[0]; ++i) {
-            mk_fdtd_plane_(s,1,0,i);
-            mk_fdtd_plane_(s,1,1,i);
-            mk_fdtd_plane_(s,1,2,i);
+            mk_fdtd_rows_(s,1,0,i,0,s->n[1]+1);
+            mk_fdtd_rows_(s,1,1,i,0,s->n[1]+1);
+            mk_fdtd_rows_(s,1,2,i,0,s->n[1]+1);
         }
     } else {
         MK_OMP_(omp parallel for schedule(static) if(s->sites >= 4096 && s->n[0] > 1))
         for (int i = 0; i <= s->n[0]; ++i) {
-            mk_fdtd_plane_(s,0,0,i);
-            mk_fdtd_plane_(s,0,1,i);
-            mk_fdtd_plane_(s,0,2,i);
+            mk_fdtd_rows_(s,0,0,i,0,s->n[1]+1);
+            mk_fdtd_rows_(s,0,1,i,0,s->n[1]+1);
+            mk_fdtd_rows_(s,0,2,i,0,s->n[1]+1);
         }
     }
 }
@@ -761,17 +771,9 @@ static inline double mk_fdtd_current(const mk_fdtd *s, int a, int i, int j, int 
    Magnetic drives act before Ampère's update, electric drives after the ports.
    Coincident drives of the same field act in list order. A refused call preserves
    the field state and returned currents. Terminal scratch is caller-owned. */
-static inline int mk_fdtd_step_ports(mk_fdtd *s, mk_fdtd_terminal *ports, size_t np,
-                                     const mk_fdtd_excitation *sources, size_t count)
+/* Check every terminal and fill its area and circuit constant. */
+static inline int mk_fdtd_ports_ready_(const mk_fdtd *s, mk_fdtd_terminal *ports, size_t np)
 {
-    if (!s || !s->storage_ || s->steps == UINT64_MAX || (count && !sources) || (np && !ports)) return 0;
-    for (size_t j = 0; j < count; ++j) {
-        const mk_fdtd_excitation *v = &sources[j];
-        if (!mk_fdtd_valid_(s,v->component,v->at) || mk_fdtd_fixed_(s,v->component,v->at)) return 0;
-#if !defined(MK_MUTATE) || MK_MUTATE != 2078
-        if (!isfinite(v->value)) return 0;
-#endif
-    }
     for (size_t e = 0; e < np; ++e) {
         mk_fdtd_terminal *terminal = &ports[e];
         const mk_fdtd_port *port = &terminal->port;
@@ -799,7 +801,25 @@ static inline int mk_fdtd_step_ports(mk_fdtd *s, mk_fdtd_terminal *ports, size_t
         terminal->area_ = area;
         terminal->denom_ = port->resistance + 0.5 * response;
         if (!mk_fdtd_positive_(terminal->denom_)) return 0;
-        terminal->old_ = mk_fdtd_voltage(s,a,q[0],q[1],q[2],port->count);
+    }
+    return 1;
+}
+static inline int mk_fdtd_step_ports_(mk_fdtd *s, mk_fdtd_terminal *ports, size_t np,
+                                      const mk_fdtd_excitation *sources, size_t count,
+                                      void (*distributed)(mk_fdtd *, void *), void *context)
+{
+    if (!s || !s->storage_ || s->steps == UINT64_MAX || (count && !sources) || (np && !ports)) return 0;
+    for (size_t j = 0; j < count; ++j) {
+        const mk_fdtd_excitation *v = &sources[j];
+        if (!mk_fdtd_valid_(s,v->component,v->at) || mk_fdtd_fixed_(s,v->component,v->at)) return 0;
+#if !defined(MK_MUTATE) || MK_MUTATE != 2078
+        if (!isfinite(v->value)) return 0;
+#endif
+    }
+    if (!mk_fdtd_ports_ready_(s,ports,np)) return 0;
+    for (size_t e = 0; e < np; ++e) {
+        const mk_fdtd_port *port = &ports[e].port;
+        ports[e].old_ = mk_fdtd_voltage(s,port->axis,port->start[0],port->start[1],port->start[2],port->count);
     }
     mk_fdtd_phase_(s,1);
 #if !defined(MK_MUTATE) || MK_MUTATE != 2076
@@ -838,6 +858,7 @@ static inline int mk_fdtd_step_ports(mk_fdtd *s, mk_fdtd_terminal *ports, size_t
         terminal->current = current;
 #endif
     }
+    if (distributed) distributed(s,context);
     for (size_t j = 0; j < count; ++j) {
         const mk_fdtd_excitation *v = &sources[j];
         if (v->component < 3)
@@ -850,6 +871,12 @@ static inline int mk_fdtd_step_ports(mk_fdtd *s, mk_fdtd_terminal *ports, size_t
     mk_fdtd_effects_(s,MK_FDTD_END_);
     ++s->steps;
     return 1;
+}
+
+static inline int mk_fdtd_step_ports(mk_fdtd *s, mk_fdtd_terminal *ports, size_t np,
+                                     const mk_fdtd_excitation *sources, size_t count)
+{
+    return mk_fdtd_step_ports_(s,ports,np,sources,count,NULL,NULL);
 }
 
 static inline int mk_fdtd_step_sources(mk_fdtd *s, const mk_fdtd_port *port, double voltage,

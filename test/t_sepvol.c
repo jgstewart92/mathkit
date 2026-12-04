@@ -41,7 +41,10 @@ static mesh readobj(const char *path)
 {
     mesh m = {0};
     FILE *f = fopen(path, "r");
-    if (!f) return m;
+    if (!f) { /* the rows after this one need the mesh: stop here, failed, rather than crash on an empty one */
+        CHECK(0, "%s opens (the test runs from the repository root, where test/data is)", path);
+        exit(wrong);
+    }
     char l[512];
     int cv = 1024, ct = 2048;
     m.V = malloc(sizeof(double) * 3 * cv), m.T = malloc(sizeof(int) * 3 * ct);

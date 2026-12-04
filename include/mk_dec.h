@@ -104,7 +104,11 @@ static inline int mk_dec_segtri_(mk_dv3_ p, mk_dv3_ q, mk_dv3_ a, mk_dv3_ b, mk_
 }
 
 typedef struct { double c; int u; } mk_dec_ent_;
-typedef struct {
+typedef struct mk_dec_ mk_dec_;
+typedef int (*mk_dec_allow_)(const mk_dec_ *, int, int, const void *);
+struct mk_dec_ {
+    mk_dec_allow_ allow;
+    const void *allow_ctx;
     const double *P;
     int nv, nt, nreg, relax, oom, gh;
     int *F, *VA, *NVT, *CVT;
@@ -146,7 +150,7 @@ typedef struct {
     int xg[MK_DEC_MAXN][2];
     double xlo[MK_DEC_MAXN][3], xhi[MK_DEC_MAXN][3], xulo[3], xuhi[3];
     unsigned char xbig[MK_DEC_MAXN];
-} mk_dec_;
+};
 
 static inline mk_dv3_ mk_dec_pt_(const mk_dec_ *c, int i) { return mk_dv_(c->P[3 * (size_t)i], c->P[3 * (size_t)i + 1], c->P[3 * (size_t)i + 2]); }
 static inline int *mk_dec_f_(const mk_dec_ *c, int t) { return c->F + 3 * (size_t)t; }
@@ -623,6 +627,7 @@ static inline int mk_dec_cheap_(mk_dec_ *c, int u, int v)
         if (die != 1) return 0;
     }
 #endif
+    if (c->allow && !c->allow(c, u, v, c->allow_ctx)) return 0;
     int opp[2] = {-1, -1}, no = 0;
     for (int i = 0; i < c->NVT[u]; i++) {
         const int t = mk_dec_vt_(c, u)[i], *f = mk_dec_f_(c, t);
@@ -1062,17 +1067,9 @@ static inline void mk_dec_free_(mk_dec_ *c)
     free(c->nst), free(c->ntr);
 }
 
-/* Decimates (V[3 nv], T[3 nt]) under o (NULL: mk_dec_defaults with mm = 1e-3, metres). Out, in the caller's arrays:
-   alive[nv] (1 kept, 0 removed) and the result's *nto faces in To (capacity 3 nt ints) in the input's vertex numbers;
-   *rep if rep is not NULL. Returns 0, or -1 for a bad mesh (a size under 1 or over INT_MAX / 4, an index out of range,
-   a face with a repeated corner, a coordinate not finite, or coordinates past 2^30 grid cells), bad options (a negative
-   or NaN bound, turn outside [-1, 1], minangle or fold outside [0, 180), nregion outside 1 .. MK_DEC_REGIONS or above 1
-   without region, target < 0), or no memory; alive and To are then untouched and *rep zeroed. mk_decimate_map does the
-   same and, when face is not NULL, writes face[*nto] (capacity nt): the input face each result face is, its corners in
-   the same order, a removed corner replaced by the vertex it went onto. A face's group or any other data carries over
-   by it. */
-static inline int mk_decimate_map(const double *V, int nv, const int *T, int nt, const mk_dec_opts *o, unsigned char *alive, int *To, int *nto,
-                                  int *face, mk_dec_report *rep)
+/* The optional filter can restrict contractions using the current fan before the usual legality tests. */
+static inline int mk_decimate_filter_(const double *V, int nv, const int *T, int nt, const mk_dec_opts *o, unsigned char *alive,
+                                      int *To, int *nto, int *face, mk_dec_report *rep, mk_dec_allow_ allow, const void *ctx)
 {
     mk_dec_opts od;
     if (rep) memset(rep, 0, sizeof *rep);
@@ -1101,6 +1098,7 @@ static inline int mk_decimate_map(const double *V, int nv, const int *T, int nt,
         }
     el /= 3.0 * nt; /* the mean edge */
     mk_dec_ c = {0};
+    c.allow = allow, c.allow_ctx = ctx;
     c.P = V, c.nv = nv, c.nt = nt, c.o = o, c.keep = o->keep, c.nreg = o->nregion, c.pend_u = c.pend_v = -1;
 #if defined(MK_MUTATE) && MK_MUTATE == 228
     c.dist2 = o->dist * o->dist, c.mindot = o->turn; /* 228: a small bound squares to 0, which means none */
@@ -1220,6 +1218,20 @@ static inline int mk_decimate_map(const double *V, int nv, const int *T, int nt,
 out:
     mk_dec_free_(&c);
     return ret;
+}
+/* Decimates (V[3 nv], T[3 nt]) under o (NULL: mk_dec_defaults with mm = 1e-3, metres). Out, in the caller's arrays:
+   alive[nv] (1 kept, 0 removed) and the result's *nto faces in To (capacity 3 nt ints) in the input's vertex numbers;
+   *rep if rep is not NULL. Returns 0, or -1 for a bad mesh (a size under 1 or over INT_MAX / 4, an index out of range,
+   a face with a repeated corner, a coordinate not finite, or coordinates past 2^30 grid cells), bad options (a negative
+   or NaN bound, turn outside [-1, 1], minangle or fold outside [0, 180), nregion outside 1 .. MK_DEC_REGIONS or above 1
+   without region, target < 0), or no memory; alive and To are then untouched and *rep zeroed. mk_decimate_map does the
+   same and, when face is not NULL, writes face[*nto] (capacity nt): the input face each result face is, its corners in
+   the same order, a removed corner replaced by the vertex it went onto. A face's group or any other data carries over
+   by it. */
+static inline int mk_decimate_map(const double *V, int nv, const int *T, int nt, const mk_dec_opts *o, unsigned char *alive, int *To, int *nto,
+                                  int *face, mk_dec_report *rep)
+{
+    return mk_decimate_filter_(V, nv, T, nt, o, alive, To, nto, face, rep, NULL, NULL);
 }
 static inline int mk_decimate(const double *V, int nv, const int *T, int nt, const mk_dec_opts *o, unsigned char *alive, int *To, int *nto,
                               mk_dec_report *rep)

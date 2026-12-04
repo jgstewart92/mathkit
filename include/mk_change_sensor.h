@@ -19,6 +19,13 @@
    and do not satisfy q1. The ordinary encoded levels must be distinguishable at the supplied
    floating-point precision. low_p/high_p give separate healthy conditional upper bounds for a
    hit on either specified rail; zero means unknown. k consecutive rail hits have bound p^k.
+   A reading that its own process holds at a set value (a chip that throttles at its temperature limit,
+   a thermostat) gives long runs of equal codes on a healthy sensor. The fresh noise that sigma stands
+   for is not there, and the stuck and last-digit tests alarm. The set value is no rail: readings can go
+   slightly above it, so low, high and their probabilities don't describe it. Leave the code tests off
+   while the process is at its set value (a state initialized with sigma 0), or take the longest such
+   run from healthy records and give a smaller sigma, one for which q1^k and 2*q2^k at that k are still
+   above alpha divided by the number of tests: the smaller sigma, the longer the run that alarms.
    An optional rate is a healthy lower bound on the instantaneous arrival rate of usable readings
    after each reading or initial start: gap survival at elapsed d is at most exp(-rate*d), exactly
    that for Poisson arrivals. Zero disables this model. Blanks advance this same gap clock.

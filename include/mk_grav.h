@@ -26,11 +26,13 @@
 /* NIMA (2000), Department of Defense World Geodetic System 1984,
    TR8350.2, 3rd ed., Amendment 1, Table 3.1 (p. 3-5). GM includes the
    atmosphere. The derived geometry and surface gravity are in Tables 3.3–3.4. */
-#define MK_GRAV_A_ 6378137.0
+#define MK_WGS84_A 6378137.0 /* semi-major axis, metres */
+#define MK_WGS84_F (1.0 / 298.257223563) /* flattening */
+#define MK_GRAV_A_ MK_WGS84_A
 #if defined(MK_MUTATE) && MK_MUTATE == 2634
 #define MK_GRAV_F_ (1.0 / 298.257)
 #else
-#define MK_GRAV_F_ (1.0 / 298.257223563)
+#define MK_GRAV_F_ MK_WGS84_F
 #endif
 #if defined(MK_MUTATE) && MK_MUTATE == 2635
 #define MK_GRAV_GM_ 3.9860009e14

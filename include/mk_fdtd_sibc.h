@@ -202,6 +202,10 @@ static inline int mk_fdtd_set_sibc(mk_fdtd *s, const mk_fdtd_sibc_config *cfg)
                     if (!mk_fdtd_positive_(w->mass*weight)) goto fail;
                     size_t u = mk_fdtd_index(s,q[0],q[1],q[2]);
                     if (s->drive_[c][u] == 0.0) continue; /* adjoining PEC */
+                    if (s->metal_.area) {
+                        weight *= s->metal_.area(s->metal_.ctx,c,u);
+                        if (!mk_fdtd_positive_(w->mass*weight)) goto fail;
+                    }
                     w->edge[w->count++] = (mk_fdtd_sibc_edge_){u,c,weight,0.0};
                 }
             }

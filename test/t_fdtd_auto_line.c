@@ -6,6 +6,7 @@
 #include "../include/mk_linalg.h"
 #include "../include/mk_symeig.h"
 #include "../include/mk_root.h"
+#include "../include/mk_tline.h"
 #include "t.h"
 /* A uniform line separates along its length. Diagonalize the transverse
    difference on the actual x grid; eliminate z cells by their scalar flux.
@@ -197,13 +198,7 @@ static struct reference papers(double w, double h, double er, double f)
     const double es=0.5*(er+1.0)+0.5*(er-1.0)*pow(1.0+10.0/u,-a*b);
     const double fu=6.0+(2.0*pi-6.0)*exp(-pow(30.666/u,0.7528));
     const double za=(MK_FDTD_MU0*MK_FDTD_C0)/(2.0*pi)*log(fu/u+hypot(1.0,2.0/u));
-    const double fh=(f*1e-9)*(h*100.0);
-    const double p1=0.27488+(0.6315+0.525/pow(1.0+0.157*fh,20.0))*u-0.065683*exp(-8.7513*u);
-    const double p2=-0.33622*expm1(-0.03442*er);
-    const double p3=-0.0363*exp(-4.6*u)*expm1(-pow(fh/3.87,4.97));
-    const double p4=1.0-2.751*expm1(-pow(er/15.916,8.0));
-    const double p=p1*p2*pow(10.0*fh*(0.1844+p3*p4),1.5763);
-    return (struct reference){za, za/sqrt(es), es, er-(er-es)/(1.0+p)};
+    return (struct reference){za, za/sqrt(es), es, mk_tline_microstrip_kj(w,h,er,f,es)};
 }
 
 /* A one-cell solver with all three minimum widths and the minimum material

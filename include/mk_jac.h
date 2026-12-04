@@ -92,7 +92,7 @@ static inline int mk_jac_fwd(mk_vecfn f, void *ctx, int m, int n, const double *
         hj = (x[j] < 0 ? -1 : 1) * rel * (fabs(x[j]) > typ ? fabs(x[j]) : typ); /* planted fault: divided by the step asked for */
 #endif
         if (hj == 0 || !isfinite(hj)) {
-            for (int i = 0; i < m; i++) J[(size_t)i * n + j] = NAN;
+            for (int i = 0; i < m; i++) J[(size_t)i * n + j] = (double)NAN;
             bad = 1;
             continue;
         }
@@ -144,7 +144,7 @@ static inline int mk_jac_cen(mk_vecfn f, void *ctx, int m, int n, const double *
 #else
         if (hp == 0 || hm == 0 || !isfinite(xp) || !isfinite(xm) || (hp > 0) == (hm > 0)) {
 #endif
-            for (int i = 0; i < m; i++) J[(size_t)i * n + j] = NAN;
+            for (int i = 0; i < m; i++) J[(size_t)i * n + j] = (double)NAN;
             bad = 1;
             continue;
         }

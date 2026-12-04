@@ -139,7 +139,7 @@ static inline int mk_corr_moments_(const double *x, const double *y, const doubl
 static inline double mk_cov(const double *x, const double *y, long n)
 {
     mk_corr_mom_ m;
-    if (n < 2 || !y || mk_corr_moments_(x, y, NULL, n, &m)) return NAN;
+    if (n < 2 || !y || mk_corr_moments_(x, y, NULL, n, &m)) return (double)NAN;
     return ldexp(m.sxy / (double)(n - 1), m.ex + m.ey);
 }
 
@@ -147,7 +147,7 @@ static inline double mk_cov(const double *x, const double *y, long n)
 static inline double mk_pearson(const double *x, const double *y, long n)
 {
     mk_corr_mom_ m;
-    if (n < 2 || !y || mk_corr_moments_(x, y, NULL, n, &m) || !(m.sxx > 0) || !(m.syy > 0)) return NAN;
+    if (n < 2 || !y || mk_corr_moments_(x, y, NULL, n, &m) || !(m.sxx > 0) || !(m.syy > 0)) return (double)NAN;
     const double r = m.sxy / (sqrt(m.sxx) * sqrt(m.syy));
     return fmin(1, fmax(-1, r));
 }
@@ -190,10 +190,10 @@ static inline int mk_rank(const double *x, long n, double *r)
    NaN in x or y, either constant, or no memory. */
 static inline double mk_spearman(const double *x, const double *y, long n)
 {
-    if (n < 2 || !x || !y || (size_t)n > SIZE_MAX / (2 * sizeof(double))) return NAN;
+    if (n < 2 || !x || !y || (size_t)n > SIZE_MAX / (2 * sizeof(double))) return (double)NAN;
     double *r = malloc(2 * (size_t)n * sizeof *r);
-    if (!r) return NAN;
-    double rho = NAN;
+    if (!r) return (double)NAN;
+    double rho = (double)NAN;
     if (!mk_rank(x, n, r) && !mk_rank(y, n, r + n)) rho = mk_pearson(r, r + n, n);
     free(r);
     return rho;
@@ -267,7 +267,7 @@ static inline int mk_ols_line(const double *x, const double *y, const double *w,
 #endif
         f.cov = -ldexp(m.mx * s2 / m.sxx, 2 * ey - ex);
     } else
-        f.se_slope = f.se_intercept = f.cov = NAN;
+        f.se_slope = f.se_intercept = f.cov = (double)NAN;
     *out = f;
     return 0;
 }
@@ -380,7 +380,7 @@ static inline int mk_theil_sen(const double *x, const double *y, long n, double 
         }
     }
     if (N == 0) { free(s); return -1; }
-    mk_theilfit f = {n, N, NAN, NAN, NAN, NAN};
+    mk_theilfit f = {n, N, (double)NAN, (double)NAN, (double)NAN, (double)NAN};
 #if defined(MK_MUTATE) && MK_MUTATE == 577
     f.slope = mk_select(s, N, N / 2); /* planted fault: the upper middle slope for an even count */
 #else
@@ -651,7 +651,7 @@ static inline int mk_theil_slope_f32(const float *x, const float *y, long n, con
    and sw2 the weights' sum and the sum of their squares. wn2 also keeps sum (weight / sw)^2, so reliability variance
    survives overflow or underflow of sw2 while sw and m2 remain representable. */
 typedef struct { long n; double sw, sw2, mean, m2, min, max, shift, smean, wn2; } mk_wwelford;
-static inline void mk_wwelford_init(mk_wwelford *w) { *w = (mk_wwelford){0, 0, 0, 0, 0, INFINITY, -INFINITY, 0, 0, 0}; }
+static inline void mk_wwelford_init(mk_wwelford *w) { *w = (mk_wwelford){0, 0, 0, 0, 0, (double)INFINITY, (double)-INFINITY, 0, 0, 0}; }
 /* adds x with weight wt >= 0 (finite; 0 changes nothing). 0, or -1 for a negative or non-finite weight (w untouched). An
    infinite x makes the mean NaN from the next value on, as in mk_welford. */
 static inline int mk_wwelford_add(mk_wwelford *w, double x, double wt)
@@ -670,9 +670,9 @@ static inline int mk_wwelford_add(mk_wwelford *w, double x, double wt)
 #else
     if (isfinite(x) && isfinite(w->mean) && (!isfinite(y) || !isfinite(d))) {
 #endif
-        const long double delta = (long double)x - w->mean;
+        const long double delta = (long double)x - (long double)w->mean;
         w->mean = (1 - r1) * w->mean + r1 * x;
-        w->m2 = (double)((long double)w->m2 + wt * delta * ((long double)x - w->mean));
+        w->m2 = (double)((long double)w->m2 + (long double)wt * delta * ((long double)x - (long double)w->mean));
         w->shift = 0, w->smean = w->mean;
         w->min = fmin(w->min, x), w->max = fmax(w->max, x);
         return 0;
@@ -696,9 +696,9 @@ static inline void mk_wwelford_merge(mk_wwelford *a, const mk_wwelford *b)
     double sw = a->sw + b->sw, d = ((b->shift - a->shift) + b->smean) - a->smean;
     if (!isfinite(d) && isfinite(a->mean) && isfinite(b->mean)) {
         const double ra = a->sw / sw, rb = b->sw / sw;
-        const long double delta = (long double)b->mean - a->mean;
+        const long double delta = (long double)b->mean - (long double)a->mean;
         a->mean = a->mean * ra + b->mean * rb;
-        a->m2 = (double)((long double)a->m2 + b->m2 + delta * delta * ra * b->sw);
+        a->m2 = (double)((long double)a->m2 + (long double)b->m2 + delta * delta * (long double)ra * (long double)b->sw);
         a->shift = 0, a->smean = a->mean;
         a->wn2 = a->wn2 * ra * ra + b->wn2 * rb * rb;
         a->n += b->n, a->sw = sw, a->sw2 += b->sw2;
@@ -729,7 +729,7 @@ static inline double mk_wwelford_var(const mk_wwelford *w, int kind)
 #else
         (isfinite(w->sw2) && w->sw2 >= DBL_MIN ? w->m2 / (w->sw - w->sw2 / w->sw) : (w->m2 / w->sw) / (1 - w->wn2)) : (double)NAN;
 #endif
-    return NAN;
+    return (double)NAN;
 }
 
 /* Bins of equal width: the k-th edge of nb bins over [lo, hi], monotone in k, lo at 0 and hi at nb. Bin k holds edge(k)

@@ -21,11 +21,76 @@ documented() {
     faults)
         n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_*.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
         grep -Fq "The headers hold $n test-only faults" README.md ;;
+    tet-faults)
+        ids=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_tet.h |
+            sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$ids" ] && grep -Fxq "tet_faults=\"$ids\"" test/check.sh ;;
+    vrd-faults)
+        ids=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_vrd.h |
+            sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$ids" ] && grep -Fxq "vrd_faults=\"$ids\"" test/check.sh ;;
+    check-parses) bash -n test/check.sh && sh -n test/check.sh ;;
     listed) # every planted fault is a word of check.sh's lists, but for the two it names as not caught
+        # The measures share one header and three test units. Count each fault once across those units.
+        needed=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_mmeas.h |
+                 sed 's/.*[!=]=[[:space:]]*//' | sort -nu)
+        assigned=$(tr '"' '\n' < test/check.sh |
+                   awk '$1 ~ /^mmeas_(mass|dev|topology)$/ {for (i=2; i<=NF; ++i) print $i}' | sort -n)
+        [ -n "$needed" ] && [ "$needed" = "$assigned" ] || return 1
         for n in $(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_*.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu); do
             case $n in 372|423) continue ;; esac
             grep -qw "$n" test/check.sh || return 1
         done ;;
+    mrepair)
+        numbers=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_mrepair.h |
+            sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$numbers" ] && grep -Fxq "mrepair_faults=\"$numbers\"" test/check.sh ;;
+    remesh)
+        numbers=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_remesh.h |
+            sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$numbers" ] && grep -Fxq "remesh_faults=\"$numbers\"" test/check.sh ;;
+    nfp)
+        numbers=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_nfp.h |
+            sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$numbers" ] && grep -Fxq "nfp_faults=\"$numbers\"" test/check.sh ;;
+    field-faults)
+        ids=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_fpack.h |
+              sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$ids" ] && grep -Fxq "FPACK_FAULTS=\"$ids\"" test/check.sh ;;
+    flat-faults)
+        n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_flat.h include/mk_flat_topo.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
+        grep -Fq "The two flattening headers hold $n of these faults" README.md ;;
+    lod-modes)
+        for mode in EXACT32 QUANTIZED EXACT64; do
+            grep -Fq "| \`MK_LOD_$mode\` |" LOD_FORMAT.md || return 1
+        done
+        grep -Fq 'MKLODP01' LOD_FORMAT.md && grep -Fq 'MKLODP02' LOD_FORMAT.md ;;
+    locate-faults)
+        ids=$(grep -Eo 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_locate.h |
+            sed 's/.*[!=]=[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$ids" ] && grep -Fxq "locate_faults=\"$ids\"" test/check.sh ;;
+    fatigue-faults)
+        ns=$(grep -Eo 'MK_MUTATE[[:space:]]*==[[:space:]]*[0-9]+' include/mk_fatigue.h |
+             sed 's/.*==[[:space:]]*//' | sort -nu | paste -sd ' ' -)
+        [ -n "$ns" ] && grep -Fxq "fatigue_faults=\"$ns\"" test/check.sh ;;
+    frame-count)
+        n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_frame.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
+        grep -Fq "The frame header contains $n planted faults." README.md ;;
+    control-faults)
+        n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_ctrl*.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
+        [ "$n" -gt 0 ] && grep -Fq "The control tests exercise $n planted faults." README.md ;;
+    flow-faults)
+        ids=$(sed -n "s/^flow_faults='\([0-9 ]*\)'$/\1/p" test/check.sh)
+        found=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_flow.h include/mk_mna.h |
+            sed 's/.*[!=]=[[:space:]]*//' | awk '$1 >= 3780 && $1 <= 3809' | sort -nu | paste -sd ' ' -)
+        [ -n "$ids" ] && [ "$ids" = "$found" ] && set -- $ids &&
+            grep -Fq "The flow tests exercise $# planted faults." README.md ;;
+    earth-utm-can)
+        n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*[0-9]+' include/mk_earth.h include/mk_utm.h include/mk_can.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
+        grep -Fq "The Earth, UTM and CAN headers contain $n planted faults." README.md ;;
+    cable-faults)
+        n=$(grep -Eho 'MK_MUTATE[[:space:]]*[!=]=[[:space:]]*38[678][0-9]' include/mk_fdtd*.h | sed 's/.*[!=]=[[:space:]]*//' | sort -nu | wc -l)
+        grep -Fq "The cable field extensions contain $n planted faults." README.md ;;
     fdtd-rows) awk -f test/gen_fdtd_rows.awk include/mk_fdtd.h | cmp -s - include/mk_fdtd.h ;;
     *) return 2 ;;
     esac
@@ -44,6 +109,22 @@ for release in 1.20.3 1.20.6 1.20.7 1.20.8 1.20.9; do
     row "changes-$release" "Changes for $release" "missing release entry"
 done
 row faults "README's fault count" "fault inventory and README disagree"
+row mrepair "mesh repair fault inventory" "header and test list differ"
+row remesh "remeshing fault inventory" "header and test list differ"
+row nfp "no-fit polygon fault list" "header and test list differ"
+row field-faults "field pack fault list" "field pack test and header inventories disagree"
+row flat-faults "flattening fault count" "flattening headers and README disagree"
+row lod-modes "indexed LOD wire modes" "missing a position mode or a footer revision"
+row locate-faults "locator fault list" "locator header and test list disagree"
+row fatigue-faults "fatigue fault list and count" "faults assigned to t_fatigue differ from its header"
+row frame-count "frame fault count" "frame header and README disagree"
+row control-faults "control fault count" "control headers and README disagree"
+row flow-faults "flow fault count and list" "flow tests and documented count disagree"
+row earth-utm-can "Earth, UTM and CAN faults" "header counts and README disagree"
+row cable-faults "cable field fault count" "cable headers and README disagree"
+row tet-faults "tetrahedral test fault list" "tetrahedral test and header fault numbers differ"
+row vrd-faults "volume reaction-diffusion fault list" "reaction-diffusion test and header fault numbers differ"
+row check-parses "check.sh parses" "bash -n or sh -n refuses test/check.sh"
 row listed "faults listed in check.sh" "a header's planted fault is in no list"
 row fdtd-rows "generated FDTD row" "mk_fdtd.h's uniform row differs from the one test/gen_fdtd_rows.awk makes"
 row gmres "GMRES array overlap" "missing array separation requirement"

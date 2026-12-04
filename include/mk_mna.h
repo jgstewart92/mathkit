@@ -14,7 +14,7 @@
 
 enum { MK_MNA_R, MK_MNA_C, MK_MNA_L, MK_MNA_V, MK_MNA_I, MK_MNA_VCVS,
        MK_MNA_VCCS, MK_MNA_CCVS, MK_MNA_CCCS, MK_MNA_SWITCH, MK_MNA_DIODE,
-       MK_MNA_NONLINEAR, MK_MNA_MUTUAL };
+       MK_MNA_NONLINEAR, MK_MNA_MUTUAL, MK_MNA_PORT };
 enum { MK_MNA_DENSE, MK_MNA_FIXED, MK_MNA_SPARSE };
 enum { MK_MNA_TRAP, MK_MNA_BDF2 };
 enum { MK_MNA_OK, MK_MNA_INVALID = -1, MK_MNA_MEMORY = -2, MK_MNA_FLOATING = -3,
@@ -23,6 +23,14 @@ enum { MK_MNA_OK, MK_MNA_INVALID = -1, MK_MNA_MEMORY = -2, MK_MNA_FLOATING = -3,
 
 typedef double (*mk_mna_wave)(double t, void *ctx);
 typedef int (*mk_mna_law)(double voltage, double t, void *ctx, double *current, double *slope);
+/* A port can depend on each terminal's potential relative to ground. Its current
+   flows from p to n. Supply both partial derivatives with their actual signs.
+   Set the element's ctx to this caller-owned descriptor, kept alive at its address. */
+typedef struct {
+    int (*law)(double vp, double vn, double t, void *ctx, double *current,
+               double *di_dvp, double *di_dvn);
+    void *ctx;
+} mk_mna_port;
 typedef struct {
     int kind, p, n, cp, cn, ctrl, other;
     double value, scale;
@@ -43,7 +51,7 @@ typedef struct {
 } mk_mna_report;
 
 typedef struct { int row, col, slot, owner, mode; double k, d; } mk_mna_term_;
-enum { MK_MNA_CONST_, MK_MNA_ON_, MK_MNA_OFF_, MK_MNA_SLOPE_ };
+enum { MK_MNA_CONST_, MK_MNA_ON_, MK_MNA_OFF_, MK_MNA_SLOPE_, MK_MNA_SLOPE_N_ };
 typedef struct {
     mk_mna_term_ *term;
     int nt, nonlinear, switches, cached, restart, regular;
@@ -53,6 +61,7 @@ typedef struct {
     unsigned char *mode, *cached_mode, *accepted;
     double *lu, *krylov, *rowscale, *right, *res, *delta, *line, *magnitude;
     double *full, *mid, *low, *charge, *drive, *slope, *nlcur, *ifull, *imid, *junction;
+    double *slope_n;
 } mk_mna_work_;
 typedef struct {
     int nodes, count, n, backend, ready, dc_bias;
@@ -140,6 +149,11 @@ static inline int mk_mna_compile_(mk_mna *s)
 #endif
             mk_mna_difference_(w,p,a,b,j,mode,g,0);
             mk_mna_difference_(w,n,a,b,j,mode,-g,0);
+        } else if (k == MK_MNA_PORT) {
+            mk_mna_term_add_(w,p,p,j,MK_MNA_SLOPE_,1,0);
+            mk_mna_term_add_(w,n,p,j,MK_MNA_SLOPE_,-1,0);
+            mk_mna_term_add_(w,p,n,j,MK_MNA_SLOPE_N_,1,0);
+            mk_mna_term_add_(w,n,n,j,MK_MNA_SLOPE_N_,-1,0);
         } else if (k == MK_MNA_C) {
             mk_mna_term_add_(w,q,q,j,MK_MNA_CONST_,1,0);
             mk_mna_difference_(w,q,p,n,j,MK_MNA_CONST_,0,-e.value);
@@ -230,10 +244,10 @@ static inline int mk_mna_init(mk_mna *state, int nodes, const mk_mna_element *e,
 {
     if (!state || state->w || !e || nodes < 1 || nodes > 46340 || count < 1 ||
         count > (INT_MAX-1)/8 || backend < MK_MNA_DENSE || backend > MK_MNA_SPARSE) return MK_MNA_INVALID;
-    int n = nodes, coils = 0, mutual = 0, nonlinear = 0, switches = 0;
+    int n = nodes, coils = 0, mutual = 0, nonlinear = 0, switches = 0, ports = 0;
     for (int j = 0; j < count; ++j) {
         const int k = e[j].kind;
-        if (k < MK_MNA_R || k > MK_MNA_MUTUAL || !isfinite(e[j].value)) return MK_MNA_INVALID;
+        if (k < MK_MNA_R || k > MK_MNA_PORT || !isfinite(e[j].value)) return MK_MNA_INVALID;
         if (k != MK_MNA_MUTUAL && (e[j].p < 0 || e[j].p > nodes || e[j].n < 0 || e[j].n > nodes))
             return MK_MNA_INVALID;
         if ((k == MK_MNA_VCVS || k == MK_MNA_VCCS) &&
@@ -252,6 +266,11 @@ static inline int mk_mna_init(mk_mna *state, int nodes, const mk_mna_element *e,
         if (k == MK_MNA_R && !isfinite(1/e[j].value)) return MK_MNA_RANGE;
         if (k == MK_MNA_DIODE && (!(e[j].scale > 0) || !isfinite(e[j].scale))) return MK_MNA_INVALID;
         if (k == MK_MNA_NONLINEAR && !e[j].law) return MK_MNA_INVALID;
+        if (k == MK_MNA_PORT) {
+            const mk_mna_port *port = e[j].ctx;
+            if (!port || !port->law) return MK_MNA_INVALID;
+            ++ports;
+        }
         if (k == MK_MNA_SWITCH && e[j].value != 0 && e[j].value != 1) return MK_MNA_INVALID;
         n += mk_mna_has_branch_(k);
         if (n > 46340) return MK_MNA_INVALID;
@@ -267,7 +286,7 @@ static inline int mk_mna_init(mk_mna *state, int nodes, const mk_mna_element *e,
     s.x = calloc(2*nn + ne,sizeof *s.x);
     w->term = malloc(8*ne * sizeof *w->term);
     w->piv = malloc(2*nn * sizeof *w->piv); w->parent = malloc((size_t)(nodes+1) * sizeof *w->parent);
-    w->mode = calloc(3*ne,1); w->rowscale = calloc(10*nn,sizeof(double)); w->drive = calloc(6*ne,sizeof(double));
+    w->mode = calloc(3*ne,1); w->rowscale = calloc(10*nn,sizeof(double)); w->drive = calloc((ports ? 7 : 6)*ne,sizeof(double));
     w->restart = n < 50 ? n : 50;
     if (backend == MK_MNA_SPARSE) w->krylov = malloc(MK_GMRES_WORK(n,w->restart) * sizeof(double));
     else w->lu = malloc(nn*nn * sizeof(double));
@@ -279,7 +298,8 @@ static inline int mk_mna_init(mk_mna *state, int nodes, const mk_mna_element *e,
     w->right=w->rowscale+n; w->res=w->right+n; w->delta=w->res+n; w->line=w->delta+n;
     w->magnitude=w->line+n; w->full=w->magnitude+n; w->mid=w->full+n; w->low=w->mid+n; w->charge=w->low+n;
     w->slope=w->drive+ne; w->nlcur=w->slope+ne; w->ifull=w->nlcur+ne; w->imid=w->ifull+ne; w->junction=w->imid+ne;
-    w->nonlinear=nonlinear; w->switches=switches;
+    w->slope_n=ports ? w->junction+ne : NULL;
+    w->nonlinear=nonlinear+ports; w->switches=switches;
     int branch = nodes;
     for (int j = 0; j < count; ++j) s.branch[j] = mk_mna_has_branch_(e[j].kind) ? branch++ : -1;
     int rc = mutual ? mk_mna_inductance_(&s,coils) : 0;
@@ -334,7 +354,7 @@ static inline int mk_mna_topology_(const mk_mna *s, int analysis)
         const mk_mna_element e = s->e[j];
         if (e.kind == MK_MNA_VCVS || e.kind == MK_MNA_VCCS)
             parent[mk_mna_root_(parent,e.cp)] = mk_mna_root_(parent,e.cn);
-        if (e.kind == MK_MNA_R || e.kind == MK_MNA_DIODE || e.kind == MK_MNA_NONLINEAR ||
+        if (e.kind == MK_MNA_R || e.kind == MK_MNA_DIODE || e.kind == MK_MNA_NONLINEAR || e.kind == MK_MNA_PORT ||
             (e.kind == MK_MNA_C && analysis != MK_MNA_DC_) || (e.kind == MK_MNA_L && analysis != MK_MNA_IC_) ||
             e.kind == MK_MNA_VCVS || e.kind == MK_MNA_CCVS)
             parent[mk_mna_root_(parent,e.p)] = mk_mna_root_(parent,e.n);
@@ -358,6 +378,13 @@ static inline double mk_mna_v_(const double *x, int p, int n)
 static inline double mk_mna_weight_(const mk_mna_work_ *w, mk_mna_term_ a)
 {
     if (a.mode == MK_MNA_SLOPE_) return w->slope[a.owner];
+    if (a.mode == MK_MNA_SLOPE_N_) {
+#if defined(MK_MUTATE) && MK_MUTATE == 3801
+        return -w->slope[a.owner]; /* use only the voltage difference */
+#else
+        return w->slope_n[a.owner];
+#endif
+    }
     if (a.mode == MK_MNA_ON_) return w->mode[a.owner];
     if (a.mode == MK_MNA_OFF_) return 1-w->mode[a.owner];
     return 1;
@@ -384,11 +411,30 @@ static inline double mk_mna_coeff_(const mk_mna *s, mk_mna_term_ a, int analysis
     return (a.k + alpha*a.d) * mk_mna_weight_(s->w,a);
 }
 
+static inline int mk_mna_port_eval_(const mk_mna_element *e, const double *x, double time,
+                                    double *i, double *gp, double *gn)
+{
+    const mk_mna_port *port = e->ctx;
+    if (!port->law) return MK_MNA_INVALID;
+    *i = (double)NAN; *gp = (double)NAN; *gn = (double)NAN;
+    if (port->law(e->p ? x[e->p-1] : 0, e->n ? x[e->n-1] : 0, time, port->ctx, i, gp, gn))
+        return MK_MNA_RANGE;
+#if !(defined(MK_MUTATE) && MK_MUTATE == 3807)
+    if (!isfinite(*gn)) return MK_MNA_RANGE;
+#endif
+    return isfinite(*i) && isfinite(*gp) ? 0 : MK_MNA_RANGE;
+}
+
 static inline int mk_mna_nonlinear_(const mk_mna *s, const double *x, double time)
 {
     mk_mna_work_ *w = s->w;
     for (int j = 0; j < s->count; ++j) {
         const mk_mna_element e = s->e[j];
+        if (e.kind == MK_MNA_PORT) {
+            int rc = mk_mna_port_eval_(&e,x,time,&w->nlcur[j],&w->slope[j],&w->slope_n[j]);
+            if (rc) return rc;
+            continue;
+        }
         if (e.kind != MK_MNA_DIODE && e.kind != MK_MNA_NONLINEAR) continue;
         double v = mk_mna_v_(x,e.p,e.n), i = 0, g = 0;
         if (e.kind == MK_MNA_DIODE) {
@@ -616,15 +662,17 @@ static inline int mk_mna_residual_(const mk_mna *s, mk_mna_scheme_ m, const doub
     for (int i = 0; i < s->n; ++i) { w->res[i] = w->right[i]; w->magnitude[i] = fabs(w->right[i]); }
     for (int t = 0; t < w->nt; ++t) {
         mk_mna_term_ a = w->term[t];
-        if (a.mode == MK_MNA_SLOPE_) continue;
+        if (a.mode == MK_MNA_SLOPE_ || a.mode == MK_MNA_SLOPE_N_) continue;
         double v = mk_mna_coeff_(s,a,m.analysis,m.alpha)*x[a.col];
         w->res[a.row] -= v; w->magnitude[a.row] += fabs(v);
     }
-    for (int j = 0; j < s->count; ++j) if (s->e[j].kind == MK_MNA_DIODE || s->e[j].kind == MK_MNA_NONLINEAR) {
+    for (int j = 0; j < s->count; ++j) if (s->e[j].kind == MK_MNA_DIODE || s->e[j].kind == MK_MNA_NONLINEAR || s->e[j].kind == MK_MNA_PORT) {
         const int p = s->e[j].p, n = s->e[j].n;
         mk_mna_inject_(w->res,p,n,w->nlcur[j]);
         /* MADE UP multiple of the rounding of two node voltages, through the slope: what the current can resolve */
         double seen = fabs(w->slope[j])*((p ? fabs(x[p-1]) : 0)+(n ? fabs(x[n-1]) : 0));
+        if (s->e[j].kind == MK_MNA_PORT)
+            seen = (p ? fabs(w->slope[j]*x[p-1]) : 0) + (n ? fabs(w->slope_n[j]*x[n-1]) : 0);
 #if defined(MK_MUTATE) && MK_MUTATE == 3221
         seen = 0; /* planted fault: a junction's voltage taken as exact at any potential */
 #endif
@@ -665,7 +713,7 @@ static inline int mk_mna_currents_(const mk_mna *s, const double *x, double *cur
         else if (e.kind == MK_MNA_I) i = s->w->drive[j];
         else if (e.kind == MK_MNA_VCCS) i = e.value*mk_mna_v_(x,e.cp,e.cn);
         else if (e.kind == MK_MNA_CCCS) i = e.value*x[s->branch[e.ctrl]];
-        else if (e.kind == MK_MNA_DIODE || e.kind == MK_MNA_NONLINEAR) i = s->w->nlcur[j];
+        else if (e.kind == MK_MNA_DIODE || e.kind == MK_MNA_NONLINEAR || e.kind == MK_MNA_PORT) i = s->w->nlcur[j];
         if (!isfinite(i)) return MK_MNA_RANGE;
         curr[j] = i;
     }
@@ -721,10 +769,17 @@ static inline int mk_mna_approach_(const mk_mna *s, mk_mna_scheme_ m, double tim
         memcpy(w->res,w->right,(size_t)s->n*sizeof(double));
         for (int t = 0; t < w->nt; ++t) {
             const mk_mna_term_ a = w->term[t];
-            if (a.mode != MK_MNA_SLOPE_) w->res[a.row] -= mk_mna_coeff_(s,a,m.analysis,m.alpha)*x[a.col];
+            if (a.mode != MK_MNA_SLOPE_ && a.mode != MK_MNA_SLOPE_N_) w->res[a.row] -= mk_mna_coeff_(s,a,m.analysis,m.alpha)*x[a.col];
         }
         for (int j = 0; j < s->count; ++j) {
             const mk_mna_element e = s->e[j];
+            if (e.kind == MK_MNA_PORT) {
+                double i;
+                int rc = mk_mna_port_eval_(&e,x,time,&i,&w->slope[j],&w->slope_n[j]);
+                if (rc) return rc;
+                mk_mna_inject_(w->res,e.p,e.n,i);
+                continue;
+            }
             if (e.kind != MK_MNA_DIODE && e.kind != MK_MNA_NONLINEAR) continue;
             const double v = mk_mna_v_(x,e.p,e.n);
             double i = 0, g = 0;

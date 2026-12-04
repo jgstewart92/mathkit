@@ -356,8 +356,8 @@ static inline int mk_mtet_box_edge_(const mk_gmesh *m, int v, int w, const doubl
 }
 
 /* At each v, a triangle (v,b,c) contributes the directed link b -> c. A regular vertex has one
-   cycle, or one path whose two free edges lie on the box. Null bounds require closed fans. */
-static inline int mk_mtet_regular_(const mk_gmesh *m, const double *lo, const double *hi)
+   cycle, or one path on the allowed rim. any_rim admits a path anywhere. Otherwise both free edges must lie on the box. */
+static inline int mk_gmesh_regular_(const mk_gmesh *m, const double *lo, const double *hi, int any_rim)
 {
     if (!m->nt) return m->nv ? MK_MTET_SINGULAR : 0;
     typedef struct { int from, to, incoming; } link;
@@ -387,12 +387,12 @@ static inline int mk_mtet_regular_(const mk_gmesh *m, const double *lo, const do
             const size_t next = slot[links[i].to];
             if (next > begin) {
                 if (links[next-1].incoming++) goto done;
-            } else if (++ends > 1 || !mk_mtet_box_edge_(m,v,links[i].to,lo,hi)) goto done;
+            } else if (++ends > 1 || (!any_rim && !mk_mtet_box_edge_(m,v,links[i].to,lo,hi))) goto done;
         }
         size_t start = begin;
         for (size_t i = begin; i < stop; i++)
             if (!links[i].incoming) {
-                if (++starts > 1 || !mk_mtet_box_edge_(m,v,links[i].from,lo,hi)) goto done;
+                if (++starts > 1 || (!any_rim && !mk_mtet_box_edge_(m,v,links[i].from,lo,hi))) goto done;
                 start = i;
             }
         size_t count = 0, cur = start;
@@ -412,6 +412,11 @@ static inline int mk_mtet_regular_(const mk_gmesh *m, const double *lo, const do
 done:
     free(slot); free(end); free(links);
     return rc;
+}
+
+static inline int mk_mtet_regular_(const mk_gmesh *m, const double *lo, const double *hi)
+{
+    return mk_gmesh_regular_(m, lo, hi, 0);
 }
 
 /* As mk_mtet on a finite field. A node within snap of an original edge crossing (fraction of that edge)
@@ -495,6 +500,30 @@ static inline int mk_graft_ekcmp_(const void *a, const void *b)
     const long long x = ((const mk_graft_ekey_ *)a)->k, y = ((const mk_graft_ekey_ *)b)->k;
     return (x > y) - (x < y);
 }
+/* Split a triangle at its supplied edge midpoints (-1 for a whole edge). Returns one to four
+   children in the parent's winding; two split edges use the shorter diagonal of the remaining quad. */
+static inline int mk_graft_split_face_(const double *mV, const int v[3], const int mid[3], int ns, int *T2)
+{
+    int nt2 = 0;
+#define MK_GR_TRI_(x, y, z) (T2[3 * (size_t)nt2] = (x), T2[3 * (size_t)nt2 + 1] = (y), T2[3 * (size_t)nt2 + 2] = (z), nt2++)
+    if (!ns) MK_GR_TRI_(v[0], v[1], v[2]);
+    else if (ns == 3) MK_GR_TRI_(v[0], mid[0], mid[2]), MK_GR_TRI_(v[1], mid[1], mid[0]), MK_GR_TRI_(v[2], mid[2], mid[1]), MK_GR_TRI_(mid[0], mid[1], mid[2]);
+    else if (ns == 1) {
+        const int k = mid[0] >= 0 ? 0 : mid[1] >= 0 ? 1 : 2; /* edge k: v[k] -> v[k + 1] */
+        MK_GR_TRI_(v[k], mid[k], v[(k + 2) % 3]), MK_GR_TRI_(mid[k], v[(k + 1) % 3], v[(k + 2) % 3]);
+    } else {
+        const int k = mid[0] < 0 ? 0 : mid[1] < 0 ? 1 : 2; /* edge k whole; mb on b-c, mc on c-a */
+        const int a = v[k], b = v[(k + 1) % 3], c = v[(k + 2) % 3], mb = mid[(k + 1) % 3], mc = mid[(k + 2) % 3];
+        MK_GR_TRI_(mc, mb, c);
+        const double *pa = mV + 3 * (size_t)a, *pb = mV + 3 * (size_t)b, *pmb = mV + 3 * (size_t)mb, *pmc = mV + 3 * (size_t)mc;
+        const double d1 = (pa[0] - pmb[0]) * (pa[0] - pmb[0]) + (pa[1] - pmb[1]) * (pa[1] - pmb[1]) + (pa[2] - pmb[2]) * (pa[2] - pmb[2]);
+        const double d2 = (pb[0] - pmc[0]) * (pb[0] - pmc[0]) + (pb[1] - pmc[1]) * (pb[1] - pmc[1]) + (pb[2] - pmc[2]) * (pb[2] - pmc[2]);
+        if (d1 <= d2) MK_GR_TRI_(a, b, mb), MK_GR_TRI_(a, mb, mc);
+        else MK_GR_TRI_(a, b, mc), MK_GR_TRI_(b, mb, mc);
+    }
+#undef MK_GR_TRI_
+    return nt2;
+}
 /* S refined where the seam will cut it, before mk_graft_init: every edge longer than lmax whose ends' psi reach below
    band and above -band is split at its midpoint, in both its triangles (1, 2 or 3 split edges a triangle by the usual
    templates, two split edges on the quad's shorter diagonal, so no T-junction), in passes until none is left or 12 have
@@ -548,7 +577,6 @@ static inline int mk_graft_refine(const double *V, int nv, const int *T, int nt,
             ps[mv] = fn(mV + 3 * (size_t)mv, ctx), E[i].m = mv++;
         }
         int nt2 = 0;
-#define MK_GR_TRI_(x, y, z) (T2[3 * (size_t)nt2] = (x), T2[3 * (size_t)nt2 + 1] = (y), T2[3 * (size_t)nt2 + 2] = (z), nt2++)
         for (int t = 0; t < mt; t++) {
             int v[3], mid[3], ns = 0;
             for (int k = 0; k < 3; k++) v[k] = mT[3 * (size_t)t + k];
@@ -561,23 +589,8 @@ static inline int mk_graft_refine(const double *V, int nv, const int *T, int nt,
 #if defined(MK_MUTATE) && MK_MUTATE == 209
             if (ns == 1) ns = 0; /* 209: a triangle with one split edge left whole: a T-junction */
 #endif
-            if (!ns) MK_GR_TRI_(v[0], v[1], v[2]);
-            else if (ns == 3) MK_GR_TRI_(v[0], mid[0], mid[2]), MK_GR_TRI_(v[1], mid[1], mid[0]), MK_GR_TRI_(v[2], mid[2], mid[1]), MK_GR_TRI_(mid[0], mid[1], mid[2]);
-            else if (ns == 1) {
-                const int k = mid[0] >= 0 ? 0 : mid[1] >= 0 ? 1 : 2; /* edge k: v[k] -> v[k + 1] */
-                MK_GR_TRI_(v[k], mid[k], v[(k + 2) % 3]), MK_GR_TRI_(mid[k], v[(k + 1) % 3], v[(k + 2) % 3]);
-            } else {
-                const int k = mid[0] < 0 ? 0 : mid[1] < 0 ? 1 : 2; /* edge k whole; mb on b-c, mc on c-a */
-                const int a = v[k], b = v[(k + 1) % 3], c = v[(k + 2) % 3], mb = mid[(k + 1) % 3], mc = mid[(k + 2) % 3];
-                MK_GR_TRI_(mc, mb, c);
-                const double *pa = mV + 3 * (size_t)a, *pb = mV + 3 * (size_t)b, *pmb = mV + 3 * (size_t)mb, *pmc = mV + 3 * (size_t)mc;
-                const double d1 = (pa[0] - pmb[0]) * (pa[0] - pmb[0]) + (pa[1] - pmb[1]) * (pa[1] - pmb[1]) + (pa[2] - pmb[2]) * (pa[2] - pmb[2]);
-                const double d2 = (pb[0] - pmc[0]) * (pb[0] - pmc[0]) + (pb[1] - pmc[1]) * (pb[1] - pmc[1]) + (pb[2] - pmc[2]) * (pb[2] - pmc[2]);
-                if (d1 <= d2) MK_GR_TRI_(a, b, mb), MK_GR_TRI_(a, mb, mc);
-                else MK_GR_TRI_(a, b, mc), MK_GR_TRI_(b, mb, mc);
-            }
+            nt2 += mk_graft_split_face_(mV, v, mid, ns, T2 + 3 * (size_t)nt2);
         }
-#undef MK_GR_TRI_
         free(mT), free(E), E = NULL;
         mT = T2, mt = nt2;
     }

@@ -260,6 +260,83 @@ static inline mk_tline_mode mk_tline_microstrip_wells(double w, double h,
     return ac;
 }
 
+/* Kirschning and Jansen (1982), pp. 272-273, Eqs. (1)-(2). Phase effective
+   permittivity of an open, zero-thickness strip. Supply its static effective
+   permittivity at the same substrate er. Returns NaN outside the fit:
+   0.1 <= w/h <= 100, 1 <= er <= 20, 0 <= h*f/c <= 0.13. */
+static inline double mk_tline_microstrip_kj(double w, double h, double er,
+                                            double hz, double eps_static)
+{
+    if (!(w > 0.0 && h > 0.0 && er >= 1.0 && er <= 20.0 && hz >= 0.0) ||
+        !isfinite(w) || !isfinite(h) || !isfinite(hz)) return (double)NAN;
+    const double u = w / h, hf = h * hz;
+#if !defined(MK_MUTATE) || MK_MUTATE != 4004
+    if (u < 0.1 || u > 100.0 || hf > 0.13 * MK_TLINE_C_) return (double)NAN;
+#endif
+    if (!(eps_static >= 1.0 && eps_static <= er)) return (double)NAN;
+    if (hf == 0.0) {
+#if defined(MK_MUTATE) && MK_MUTATE == 4003
+        return er;
+#else
+        return eps_static;
+#endif
+    }
+    /* h in cm times f in GHz. Form h*f before converting to avoid
+       overflow from changing the units of either input on its own. */
+#if defined(MK_MUTATE) && MK_MUTATE == 4001
+    const double fh = hf * 1e-6;
+#else
+    const double fh = hf * 1e-7;
+#endif
+    const double p1 = 0.27488 + (0.6315 + 0.525 / pow(1.0 + 0.157 * fh, 20.0)) * u
+                    - 0.065683 * exp(-8.7513 * u);
+    const double p2 = -0.33622 * expm1(-0.03442 * er);
+    const double p3 = -0.0363 * exp(-4.6 * u) * expm1(-pow(fh / 3.87, 4.97));
+    const double p4 = 1.0 - 2.751 * expm1(-pow(er / 15.916, 8.0));
+#if defined(MK_MUTATE) && MK_MUTATE == 4002
+    const double shape = 0.1844 + p3 * (0.0 * p4 + 1.0);
+#else
+    const double shape = 0.1844 + p3 * p4;
+#endif
+    const double p = p1 * p2 * pow(10.0 * fh * shape, 1.5763);
+    const double blend = p / (1.0 + p);
+    return eps_static + (er - eps_static) * blend;
+}
+
+/* Substrate attenuation in Np/m. Supply the substrate and the line's effective
+   relative permittivity at hz. Hammerstad and Jensen (1980), p. 408, Eq. (33):
+   in air, eff = (1-q) + q*er and the effective loss tangent is q*er/eff
+   times the substrate tangent. Use alpha = beta*tan_eff/2 for weak loss.
+   NaN for invalid inputs or undetermined filling (er=1 with nonzero loss
+   at nonzero frequency). */
+static inline double mk_tline_dielectric_loss_at(double er, double eps_eff,
+                                                  double hz, double tan_delta)
+{
+#if !defined(MK_MUTATE) || MK_MUTATE != 4006
+    if (!(tan_delta >= 0.0) || !isfinite(tan_delta)) return (double)NAN;
+#endif
+    if (!(er >= 1.0 && eps_eff >= 1.0 && eps_eff <= er && hz >= 0.0) ||
+        !isfinite(er) || !isfinite(hz)) return (double)NAN;
+#if defined(MK_MUTATE) && MK_MUTATE == 4008
+    tan_delta = 1.0;
+#endif
+    if (hz == 0.0 || tan_delta == 0.0) return 0.0;
+    if (er == 1.0) return (double)NAN;
+#if defined(MK_MUTATE) && MK_MUTATE == 4007
+    const double weighted = er;
+#else
+    /* q*er in this order also works when q alone would underflow. */
+    const double weighted = (er / (er - 1.0)) * (eps_eff - 1.0);
+#endif
+    int ef, et;
+    const double m = frexp(hz, &ef) * frexp(tan_delta, &et);
+#if defined(MK_MUTATE) && MK_MUTATE == 4005
+    return scalbn((MK_TLINE_PI_ / MK_TLINE_C_) * weighted * m, ef + et);
+#else
+    return scalbn((MK_TLINE_PI_ / MK_TLINE_C_) * (weighted / sqrt(eps_eff)) * m, ef + et);
+#endif
+}
+
 /* Nonmagnetic thick conductor in the skin-effect regime: the decaying
    diffusion solution in a half space gives Rs = sqrt(pi f mu0 / sigma).
    Returns ohms per square, sigma in S/m. */

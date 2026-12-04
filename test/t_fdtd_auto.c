@@ -51,7 +51,7 @@ static void scene_test(int different)
     mk_fdtd_auto_shape sh[2]={
         {.kind=MK_FDTD_AUTO_BOX,.material=1,.priority=1,.lo={0,0,0},.hi={0.012,0.012,0.002}},
         {.kind=MK_FDTD_AUTO_SHEET,.priority=2,.lo={0,0,0.002},.polygon={points,4,&end,1},.unit=0.001}};
-    mk_fdtd_auto_line line={.start={0.005,0.006,0},.end={0.005,0.006,0.002},.resistance=50};
+    mk_fdtd_auto_line line={.start={0.005,0.006,0},.end={0.005,0.006,0.002},.resistance=50,.open=1};
     mk_fdtd_auto_pick pick={.component=MK_FDTD_EZ,.at={0.005,0.006,0.001}};
     mk_fdtd_auto_scene s={.materials=m,.nmaterials=2,.shapes=sh,.nshapes=2,.ports=&line,.nports=1,
                           .probes=&pick,.nprobes=1,.fmin=2e9,.fmax=7e9,.phase_error=0.04,.bounded=1,

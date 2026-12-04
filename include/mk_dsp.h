@@ -67,8 +67,16 @@
    bound off). Header only, C23; no state outside the caller's objects. */
 #ifndef MK_DSP_H
 #define MK_DSP_H
+#include "mk_svd.h"
+#include "mk_vec.h"
+#include <complex.h>
+#include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define MK_DSP_PI 3.14159265358979323846
 #define MK_FIR_BETA_MAX 16.0 /* the 29-term series of I0 is good to 2^-55 relative up to here */
@@ -403,5 +411,412 @@ static inline double mk_allpass_run(mk_allpass *a, double in)
 #endif
     a->x[a->w] = in, a->y[a->w] = out, a->w = (a->w + 1) & a->mask;
     return out;
+}
+
+/* Batch rational resampling on a time grid starting at x[0]. Zero outside the
+   record. Rates are positive integers; 2/3 and 4/6 make the same plan. Initialize
+   with {0}; a successful replan releases the old taps. All functions that
+   return -1 leave the caller's plan and output unchanged. */
+typedef struct { int up, down, ntap; double *h; } mk_resampler;
+
+static inline void mk_resample_free(mk_resampler *r)
+{
+    if (r) { free(r->h); *r = (mk_resampler){0}; }
+}
+
+/* q = max(reduced up, down); 1/1 copies exactly. Otherwise use an odd Kaiser
+   lowpass from mk_fir_lowpass, multiplied by up for zero insertion. MADE UP
+   design choices: 64 q + 1 taps, beta 8.6, cutoff 0.45/q cycles per high-rate
+   sample, passband to 0.4/q, stopband from 0.5/q (the lower Nyquist frequency).
+   MEASURED on seven ratios: at most 0.000656 dB peak-to-peak passband ripple
+   and at least 87.30 dB stopband attenuation on the grids in test/t_sigwave.c. */
+static inline int mk_resample_plan(mk_resampler *r, int up, int down)
+{
+    if (!r || up < 1 || down < 1) return -1;
+    int a = up, b = down;
+    while (b) { int rem = a % b; a = b; b = rem; }
+    up /= a; down /= a;
+    int q = up > down ? up : down;
+    if (q > (INT_MAX - 1) / 64) return -1;
+    int ntap = q == 1 ? 1 : 64 * q + 1;
+    if ((size_t)ntap > SIZE_MAX / sizeof(double)) return -1;
+    double *h = malloc((size_t)ntap * sizeof *h);
+    if (!h) return -1;
+    if (q == 1) h[0] = 1;
+    else {
+#if defined(MK_MUTATE) && MK_MUTATE == 3811
+        const double beta = 0; /* planted fault: rectangular truncation */
+#else
+        const double beta = 8.6;
+#endif
+        if (mk_fir_lowpass(h, ntap, 1, 0.45 / q, beta)) { free(h); return -1; }
+        for (int k = 0; k < ntap; ++k) h[k] *= up;
+    }
+    free(r->h);
+    *r = (mk_resampler){ up, down, ntap, h };
+    return 0;
+}
+
+/* Number of output samples in the input interval [0, n) in input sample units,
+   ceil(n up / down), or -1 for an empty plan, negative n or an int overflow. */
+static inline int mk_resample_count(const mk_resampler *r, int n)
+{
+    if (!r || !r->h || n < 0) return -1;
+#if defined(MK_MUTATE) && MK_MUTATE == 3812
+    long long m = (long long)n * r->up / r->down; /* planted fault: the final fraction lost */
+#else
+    long long m = ((long long)n * r->up + r->down - 1) / r->down;
+#endif
+    return m <= INT_MAX ? (int)m : -1;
+}
+
+/* Write mk_resample_count(r,n) samples to y[capacity]. Only one phase of the
+   taps contributes at each output. The center tap falls at time zero. x and y
+   may overlap. Refuses short capacity, nonfinite input, unrepresentable output
+   or insufficient memory. For n = 0 either array may be NULL. */
+static inline int mk_resample_apply(const mk_resampler *r, const double *x, int n, double *y, int capacity)
+{
+    int m = mk_resample_count(r, n);
+    if (m < 0 || m > capacity || (size_t)m > SIZE_MAX / sizeof(double)) return -1;
+    if (!m) return 0;
+    if (!x || !y) return -1;
+    for (int i = 0; i < n; ++i) if (!isfinite(x[i])) return -1;
+    if (r->ntap == 1) { memmove(y, x, (size_t)n * sizeof *y); return 0; }
+    double *out = malloc((size_t)m * sizeof *out);
+    if (!out) return -1;
+    for (int j = 0; j < m; ++j) {
+        long long tick = (long long)j * r->down + r->ntap / 2;
+#if defined(MK_MUTATE) && MK_MUTATE == 3810
+        ++tick; /* planted fault: the adjacent high-rate phase */
+#endif
+        long long i = tick / r->up;
+        if (i >= n) i = n - 1;
+        long double sum = 0;
+        for (long long k = tick - i * r->up; i >= 0 && k < r->ntap; --i, k += r->up)
+            sum += (long double)x[i] * (long double)r->h[k];
+        if (!(fabsl(sum) <= (long double)DBL_MAX)) { free(out); return -1; }
+        out[j] = (double)sum;
+    }
+    memcpy(y, out, (size_t)m * sizeof *y);
+    free(out);
+    return 0;
+}
+
+/* Centered FIR analytic signal. Its real part is x, its imaginary part the
+   Hilbert quadrature. Modulate a Kaiser halfband lowpass by 2 sin(pi k/2)
+   at signed lag k: h_H is odd, with only odd lags. Zero extension at both
+   ends; the first/last ntap/2 samples include this extension. Odd ntap >= 3,
+   0 <= beta <= MK_FIR_BETA_MAX. Refuses n < 1, nonfinite input, insufficient
+   memory or an unrepresentable quadrature, leaving z untouched. */
+static inline int mk_analytic_fir(const double *x, int n, int ntap, double beta, double complex *z)
+{
+    if (!x || !z || n < 1 || ntap < 3 || !(ntap % 2) || !(beta >= 0 && beta <= MK_FIR_BETA_MAX) ||
+        (size_t)ntap > SIZE_MAX / sizeof(double) || (size_t)n > SIZE_MAX / sizeof *z) return -1;
+    for (int i = 0; i < n; ++i) if (!isfinite(x[i])) return -1;
+    double *h = malloc((size_t)ntap * sizeof *h);
+    double complex *out = malloc((size_t)n * sizeof *out);
+    if (!h || !out || mk_fir_lowpass(h, ntap, 1, 0.25, beta)) { free(h); free(out); return -1; }
+    int radius = ntap / 2;
+    for (int k = 1; k <= radius; k += 2) h[radius + k] *= k % 4 == 1 ? 2 : -2;
+    for (int i = 0; i < n; ++i) {
+        long double sum = 0;
+        for (int k = 1; k <= radius; k += 2) {
+            long double left = k <= i ? (long double)x[i - k] : 0;
+            long double right = k < n - i ? (long double)x[i + k] : 0;
+            sum += (long double)h[radius + k] * left - (long double)h[radius + k] * right;
+        }
+        if (!(fabsl(sum) <= (long double)DBL_MAX)) { free(h); free(out); return -1; }
+#if defined(MK_MUTATE) && MK_MUTATE == 3814
+        sum = -sum; /* planted fault: the opposite quadrature */
+#endif
+        out[i] = CMPLX(x[i], (double)sum);
+    }
+    memcpy(z, out, (size_t)n * sizeof *z);
+    free(h); free(out);
+    return 0;
+}
+
+static inline int mk_ff_degree_(const mk_biquad *q)
+{
+    if (q->a2 != 0 || q->b2 != 0) return 2;
+    return q->a1 != 0 || q->b1 != 0;
+}
+
+static inline void mk_ff_start_(mk_biquad *q, int ns, const double *state)
+{
+    for (int j = 0; j < ns; j++) {
+        int d = mk_ff_degree_(q + j);
+        q[j].z1 = state && d >= 1 ? *state++ : 0;
+        q[j].z2 = state && d == 2 ? *state++ : 0;
+    }
+}
+
+static inline double mk_ff_sample_(mk_biquad *q, int ns, double x)
+{
+    for (int j = 0; j < ns; j++) x = mk_bq_run(q + j, x);
+    return x;
+}
+
+static inline void mk_ff_pass_(mk_biquad *q, int ns, const double *state, const double *x, int n, int back, double *y)
+{
+    mk_ff_start_(q, ns, state);
+    for (int i = 0; i < n; i++) {
+        int j = back ? n - 1 - i : i;
+        y[j] = mk_ff_sample_(q, ns, x ? x[j] : 0);
+    }
+}
+
+/* Minimum-norm end states for [D, -reverse(D)] z = rhs. Fold each row into triangular R by Givens
+   rotations, then take the pseudoinverse of the small R. This avoids squaring the condition number
+   and keeps the length of a recording independent of the dense SVD's dimension limit. */
+static inline int mk_ff_solve_(const double *D, int n, int d, const double *rhs, double *z)
+{
+    int k = 2 * d;
+#if defined(MK_MUTATE) && MK_MUTATE == 3820
+    if (n < k) return -1; /* planted fault: reject underdetermined end states */
+#endif
+    double *work = calloc((size_t)k, sizeof(double) * (3 * (size_t)k + 3));
+    if (!work) return -1;
+    size_t kk = (size_t)k * k;
+    double *R = work, *U = R + kk, *vt = U + kk, *s = vt + kk, *row = s + k, *b = row + k;
+    int rc = -1;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < d; j++) {
+            row[j] = D[(size_t)i * d + j];
+            row[d + j] = -D[(size_t)(n - 1 - i) * d + j];
+            if (!isfinite(row[j]) || !isfinite(row[d + j])) goto done;
+        }
+        double v = rhs[i];
+        if (!isfinite(v)) goto done;
+        for (int j = 0; j < k; j++) {
+            if (row[j] == 0) continue;
+            double *r = R + (size_t)j * k, c, sn;
+            r[j] = mk_svd_givens_(r[j], row[j], &c, &sn);
+            for (int h = j + 1; h < k; h++) {
+                double a = r[h], t = row[h];
+                r[h] = c * a + sn * t;
+                row[h] = c * t - sn * a;
+            }
+            double old = b[j];
+            b[j] = c * old + sn * v;
+            v = c * v - sn * old;
+        }
+    }
+    if (mk_svd(R, k, k, U, s, vt) < 0) goto done;
+    double tol = DBL_EPSILON * (n > k ? n : k) * s[0];
+    for (int j = 0; j < k && s[j] > tol; j++) {
+        double projection = 0;
+        for (int h = 0; h < k; h++) projection += U[(size_t)h * k + j] * b[h];
+        projection /= s[j];
+        for (int h = 0; h < k; h++) z[h] += vt[(size_t)j * k + h] * projection;
+    }
+    for (int j = 0; j < k; j++) if (!isfinite(z[j])) goto done;
+    rc = 0;
+done:
+    free(work);
+    return rc;
+}
+
+/* Forward-backward zero-phase filtering of n >= 1 samples by ns >= 1 stable real sections. Uses only the
+   coefficients of each mk_biquad. Gustafsson's full-record least-squares match gives the two end states,
+   including minimum-norm states for short records. The singular-value cutoff is eps max(n,2d) s_max,
+   d the sum of the sections' degrees (0, 1 or 2). Cost O(n d^2 + d^3) for a cascade of dynamic sections,
+   space O(n(d+2) + d^2). x and y may overlap. Returns -1 with y untouched on bad size, pointer, sample,
+   coefficient, pole outside the open unit disk, d > 23170 (the SVD limit), allocation or numerical failure. */
+static inline int mk_filtfilt(const mk_biquad *sections, int ns, const double *x, int n, double *y)
+{
+    if (!sections || !x || !y || ns < 1 || n < 1) return -1;
+    int d = 0;
+    for (int j = 0; j < ns; j++) {
+        const mk_biquad *q = sections + j;
+        if (!isfinite(q->b0) || !isfinite(q->b1) || !isfinite(q->b2) ||
+            !(fabs(q->a2) < 1 && (long double)fabs(q->a1) < 1.0L + (long double)q->a2)) return -1;
+        d += mk_ff_degree_(q);
+        if (d > 23170) return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        if (!isfinite(x[i])) {
+#if defined(MK_MUTATE) && MK_MUTATE == 3821
+            y[i] = 0; /* planted fault: a refusal changes the output */
+#endif
+            return -1;
+        }
+    }
+    mk_biquad *q = calloc((size_t)ns, sizeof *q);
+    double *work = calloc((size_t)n, sizeof(double) * ((size_t)d + 2));
+    double *z = calloc((size_t)(d ? 2 * d : 1), sizeof *z);
+    int rc = -1;
+    if (!q || !work || !z) goto done;
+    memcpy(q, sections, (size_t)ns * sizeof *q);
+    double *tmp = work, *rhs = tmp + n, *D = rhs + n;
+    if (d) {
+        mk_ff_pass_(q, ns, NULL, x, n, 0, tmp);
+        mk_ff_pass_(q, ns, NULL, tmp, n, 1, tmp);
+        mk_ff_pass_(q, ns, NULL, x, n, 1, rhs);
+        mk_ff_pass_(q, ns, NULL, rhs, n, 0, rhs);
+        for (int i = 0; i < n; i++) rhs[i] -= tmp[i];
+        /* A unit initial state gives O, its homogeneous response. D = reverse(F reverse(O)) - O,
+           the difference between forward-backward and backward-forward for that forward state. */
+        for (int j = 0; j < d; j++) {
+            z[j] = 1;
+            mk_ff_pass_(q, ns, z, NULL, n, 0, tmp);
+            z[j] = 0;
+            mk_ff_start_(q, ns, NULL);
+            for (int i = n - 1; i >= 0; i--) D[(size_t)i * d + j] = mk_ff_sample_(q, ns, tmp[i]) - tmp[i];
+        }
+        if (mk_ff_solve_(D, n, d, rhs, z)) goto done;
+    }
+#if defined(MK_MUTATE) && MK_MUTATE == 3818
+    memset(z, 0, (size_t)(2 * d) * sizeof *z); /* planted fault: both passes start at rest */
+#endif
+    mk_ff_pass_(q, ns, z, x, n, 0, tmp);
+#if defined(MK_MUTATE) && MK_MUTATE == 3819
+    mk_ff_pass_(q, ns, z + d, tmp, n, 0, tmp); /* planted fault: both passes go forward */
+#else
+    mk_ff_pass_(q, ns, z + d, tmp, n, 1, tmp);
+#endif
+    for (int i = 0; i < n; i++) if (!isfinite(tmp[i])) goto done;
+    memcpy(y, tmp, (size_t)n * sizeof *y);
+    rc = 0;
+done:
+    free(z);
+    free(work);
+    free(q);
+    return rc;
+}
+
+static inline int mk_order_args_(const double *t, const double *x, int n, double first, double step, int m, double *y)
+{
+    if (!t || !x || !y || n < 2 || m < 1 || !(first >= 0) || !isfinite(first) ||
+        !(step > 0) || !isfinite(step)) return -1;
+    for (int i = 0; i < n; i++)
+        if (!isfinite(t[i]) || !isfinite(x[i]) || (i && t[i] <= t[i - 1])) return -1;
+    return 0;
+}
+
+/* Time fraction at a given angle fraction f for linearly varying nonnegative speed. From
+   f = (2 a u + (b-a) u^2)/(a+b), rationalize the positive root; the discriminant is a convex sum. */
+static inline double mk_order_timefrac_(long double a, long double b, long double f)
+{
+    if (f <= 0) return 0;
+    if (f >= 1) return 1;
+    long double scale = fmaxl(a, b);
+    a /= scale;
+    b /= scale;
+    return (double)(f * (a + b) / (a + sqrtl((1 - f) * a * a + f * b * b)));
+}
+
+/* Sample x(t) at m angles first + i step in turns, measured from t[0]. The n observation times in
+   seconds strictly increase; speed in turns/s is piecewise linear between them. Its integral must
+   strictly increase (a zero endpoint is allowed). Signal values are linear between observations.
+   Both order calls return 0 or -1 with y untouched for bad pointers/sizes, nonfinite inputs or
+   results, unusable time/angle grids, extrapolation or no memory. first >= 0, step > 0, m >= 1.
+   Input and output may overlap. The caller band-limits x for its time grid and target angular step. */
+static inline int mk_order_speed(const double *t, const double *x, const double *speed, int n,
+                                 double first, double step, int m, double *y)
+{
+    if (!speed || mk_order_args_(t, x, n, first, step, m, y)) return -1;
+    long double *angle = calloc((size_t)n, sizeof *angle);
+    double *out = calloc((size_t)m, sizeof *out);
+    int rc = -1;
+    if (!angle || !out) goto done;
+    for (int i = 0; i < n; i++) {
+        if (!(speed[i] >= 0) || !isfinite(speed[i])) goto done;
+        if (i) {
+            long double dt = (long double)t[i] - (long double)t[i - 1];
+#if defined(MK_MUTATE) && MK_MUTATE == 3822
+            long double avg = (long double)speed[i - 1]; /* planted fault: the left speed over the whole interval */
+#else
+            long double avg = 0.5L * (long double)speed[i - 1] + 0.5L * (long double)speed[i];
+#endif
+            angle[i] = angle[i - 1] + dt * avg;
+            if (!isfinite(angle[i]) || !(angle[i] > angle[i - 1])) goto done;
+        }
+    }
+    int j = 0;
+    double prev = -1;
+    for (int i = 0; i < m; i++) {
+        double a = first + i * step;
+        if (!isfinite(a) || !(a > prev)) goto done;
+        prev = a;
+        long double target = (long double)a;
+        /* The nearest double to the final integrated angle denotes that endpoint. */
+        if (a > 0 && angle[n - 1] <= (long double)DBL_MAX && a == (double)angle[n - 1]) target = angle[n - 1];
+        if (target > angle[n - 1]) goto done;
+        while (j < n - 2 && target > angle[j + 1]) j++;
+        long double f = (target - angle[j]) / (angle[j + 1] - angle[j]);
+#if defined(MK_MUTATE) && MK_MUTATE == 3823
+        double u = (double)f; /* planted fault: angle linear in time between speed observations */
+#else
+        double u = mk_order_timefrac_((long double)speed[j], (long double)speed[j + 1], f);
+#endif
+        out[i] = mk_lerp(x[j], x[j + 1], u);
+        if (!isfinite(out[i])) goto done;
+    }
+    memcpy(y, out, (size_t)m * sizeof *y);
+    rc = 0;
+done:
+    free(out);
+    free(angle);
+    return rc;
+}
+
+/* Equal-angle resampling from np >= 2 strictly increasing pulse arrival times (seconds, same clock
+   as t[n]); ppr > 0 equally spaced pulses per turn, angle zero at pulse[0]. A quadratic angle
+   through the preceding, current and next pulse gives time within each interval (the first uses
+   the following pulse as its third). Two pulses, or a quadratic predicting reverse rotation in an
+   interval, give constant speed there. Queries must be within both measured time ranges. */
+static inline int mk_order_tach(const double *t, const double *x, int n, const double *pulse, int np, int ppr,
+                                double first, double step, int m, double *y)
+{
+    if (!pulse || np < 2 || ppr < 1 || mk_order_args_(t, x, n, first, step, m, y)) return -1;
+    for (int i = 0; i < np; i++)
+        if (!isfinite(pulse[i]) || (i && pulse[i] <= pulse[i - 1])) return -1;
+    double *out = calloc((size_t)m, sizeof *out);
+    if (!out) return -1;
+    int rc = -1, sample = 0;
+    double prev = -1, last = (double)(np - 1) / ppr;
+    for (int i = 0; i < m; i++) {
+        double a = first + i * step;
+        if (!(a > prev && a <= last)) goto done;
+        prev = a;
+        long double pos = a == last ? (long double)(np - 1) : (long double)a * ppr;
+        int j = pos < np - 1 ? (int)pos : np - 2;
+        long double f = pos - j, r = 0;
+        if (a == (double)j / ppr) f = 0;
+        else if (a == (double)(j + 1) / ppr) f = 1;
+        if (np >= 3) {
+            long double h = (long double)pulse[j + 1] - (long double)pulse[j];
+            long double g = j ? (long double)pulse[j] - (long double)pulse[j - 1] : (long double)pulse[2] - (long double)pulse[1];
+            if (!isfinite(h) || !isfinite(g)) goto done;
+            /* The acceleration is the difference of the two mean speeds divided by the time
+               between interval midpoints. Relative to its mean, endpoint speeds are 1-r, 1+r. */
+            r = h / (h + g) * (j ? 1 - h / g : h / g - 1);
+#if defined(MK_MUTATE) && MK_MUTATE == 3824
+            r = 0; /* planted fault: discard the third tach pulse */
+#endif
+#if defined(MK_MUTATE) && MK_MUTATE == 3825
+            if (!(fabsl(r) <= 1)) r = copysignl(1, r); /* planted fault: invent a stop at a pulse */
+#else
+            if (!(fabsl(r) <= 1)) r = 0;
+#endif
+        }
+        double u = mk_order_timefrac_(1 - r, 1 + r, f);
+        double time = mk_lerp(pulse[j], pulse[j + 1], u);
+#if !defined(MK_MUTATE) || MK_MUTATE != 3826
+        if (!(time >= t[0] && time <= t[n - 1])) goto done;
+#endif /* planted fault 3826: extrapolate beyond the measured signal */
+        while (sample < n - 2 && time > t[sample + 1]) sample++;
+        long double width = (long double)t[sample + 1] - (long double)t[sample];
+        if (!isfinite(width)) goto done;
+        double part = (double)(((long double)time - (long double)t[sample]) / width);
+        out[i] = mk_lerp(x[sample], x[sample + 1], part);
+        if (!isfinite(out[i])) goto done;
+    }
+    memcpy(y, out, (size_t)m * sizeof *y);
+    rc = 0;
+done:
+    free(out);
+    return rc;
 }
 #endif

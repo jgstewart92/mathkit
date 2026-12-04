@@ -2,7 +2,7 @@
 #include "../include/mk_fdtd_auto.h"
 
 static const double freq[3]={1.4e8,2.1e8,2.8e8};
-typedef struct { size_t calls,cells; double real[3],imag[3],defect; } history;
+typedef struct { size_t calls,cells; double real[3],imag[3],defect,change; } history;
 
 static void observe(void *ctx,const mk_fdtd_auto_pass *r,const mk_fdtd_auto *p,const double *re,const double *im,size_t n)
 {
@@ -14,7 +14,30 @@ static void observe(void *ctx,const mk_fdtd_auto_pass *r,const mk_fdtd_auto *p,c
         h->defect=fmax(h->defect,fabs(diff-r->max_change));
     } else if (!isnan(r->max_change)) h->defect=HUGE_VAL;
     memcpy(h->real,re,n*sizeof(double)); memcpy(h->imag,im,n*sizeof(double));
-    ++h->calls; h->cells=r->cells;
+    ++h->calls; h->cells=r->cells; h->change=r->max_change;
+}
+
+typedef struct { double level[4]; size_t n, cells[4]; } levels;
+static void note(void *ctx,const mk_fdtd_auto_pass *r,const mk_fdtd_auto *p,const double *re,const double *im,size_t n)
+{
+    levels *l=ctx; (void)re; (void)im; (void)n;
+    if (l->n<4) { l->level[l->n]=r->refinement; l->cells[l->n++]=p->cells; }
+}
+
+/* with a mesh in the gap the refinements are whole numbers, whatever the factor */
+static void whole_levels(void)
+{
+    static const double v[]={0,0,0.001, 0.012,0,0.001, 0.012,0.014,0.001, 0,0.014,0.001, 0,0,0.002, 0.012,0,0.002, 0.012,0.014,0.002, 0,0.014,0.002};
+    static const int t[]={0,2,1,0,3,2, 4,5,6,4,6,7, 0,1,5,0,5,4, 1,2,6,1,6,5, 2,3,7,2,7,6, 3,0,4,3,4,7};
+    mk_fdtd_auto_material m[2]={{.eps_r=1,.mu_r=1},{.eps_r=1.5,.mu_r=1}};
+    mk_fdtd_auto_shape slab={.kind=MK_FDTD_AUTO_MESH,.material=1,.vertices=v,.triangles=t,.nv=8,.nt=12};
+    mk_fdtd_auto_line port={.start={0.006,0.007,0},.end={0.006,0.007,0.003},.resistance=50};
+    mk_fdtd_auto_scene scene={.materials=m,.nmaterials=2,.shapes=&slab,.nshapes=1,.ports=&port,.nports=1,.fmin=1.4e8,.fmax=2.8e8,
+       .phase_error=0.04,.cells_gap=1,.bounded=1,.hi={0.012,0.014,0.003},.face={MK_FDTD_PMC,MK_FDTD_PMC,MK_FDTD_PMC,MK_FDTD_PMC,0,0}};
+    levels l={0};
+    const char *err=mk_fdtd_auto_converge(&scene,freq,3,(mk_fdtd_auto_stop){.max_steps=40000,.energy_db=20},1.2,1e-18,3,note,&l);
+    CHECK(err && strstr(err,"limit") && l.n==3 && l.level[0]==1 && l.level[1]==2 && l.level[2]==3 && l.cells[1]==8*l.cells[0] && l.cells[2]==27*l.cells[0],
+          "a factor of 1.2 in a scene with a mesh: refinements %g %g %g, %zu %zu %zu cells",l.level[0],l.level[1],l.level[2],l.cells[0],l.cells[1],l.cells[2]);
 }
 
 static void capacitor(void)
@@ -52,6 +75,9 @@ static void capacitor(void)
     CHECK(!err && h.calls>=2 && h.defect<1e-13,"complex S convergence: %s, %zu passes, recomputed band-delta error %.5g < 1e-13",err?err:"converged",h.calls,h.defect);
     h=(history){0}; err=mk_fdtd_auto_converge(&scene,freq,3,stop,1.4,1e-18,2,observe,&h);
     CHECK(err && strstr(err,"limit") && h.calls==2,"unmet S tolerance 1e-18 at two passes: %s, reported %zu",err?err:"accepted",h.calls);
+    double change=h.change; h=(history){0};
+    err=mk_fdtd_auto_converge(&scene,freq,3,stop,1.4,change,2,observe,&h);
+    CHECK(!err && h.calls==2 && h.change==change,"S tolerance of the second pass's own change, %.17g: %s after %zu passes",change,err?err:"converged",h.calls);
 finish:
     mk_fdtd_free(&state); mk_fdtd_auto_free(&p);
 }
@@ -89,4 +115,4 @@ finish:
     mk_fdtd_auto_free(&p); mk_fdtd_free(&state);
 }
 
-int main(void) { capacitor(); two_ports(); return wrong; }
+int main(void) { capacitor(); whole_levels(); two_ports(); return wrong; }

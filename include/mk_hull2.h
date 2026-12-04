@@ -3,7 +3,7 @@
      they lie on one line. Exact: the sign of the determinant of the doubles as given, not of a rounded one, whenever
      every coordinate is 0 or of magnitude between 2^-480 and 2^500 (about 3e-145 to 3e150). It computes the
      determinant once in floating point and returns its sign when that is clear of a bound on its rounding error
-     (Shewchuk 1997's first filter, with 4 eps for the 3 eps of his bound and a floor against underflow); only near
+     (Shewchuk 1997's first filter, with 4 eps for the 3 eps of Shewchuk's bound and a floor against underflow); only near
      a line does it form the determinant exactly, as twelve products of coordinates (each split exactly by fma)
      summed into a nonoverlapping expansion (Shewchuk's Grow-Expansion), whose largest part carries the sign.
      A coordinate difference that is exactly zero settles a product's sign without either.

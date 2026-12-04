@@ -1,29 +1,31 @@
-/* mk_sobol.h: Joe and Kuo's published first points (their program's output, 10 points in 3 dimensions); the table's
-   count and hash against their file's (rows 2 to 1111, hashed from the file itself); every point bit for bit against an
-   independent form (the recurrence on the m_k, the points by their Gray codes) at indices to
-   2^63 in every dimension; the steps against points by index, from 0 and after a seek; each coordinate's 2^12 intervals
-   one point each in all 1111 dimensions; the first two dimensions a (0, 12, 2)-net; Joe and Kuo's published table of
-   the dimension at which each t-value of a two-dimensional projection first occurs (m 10 and 12, all 1111 dimensions;
-   m 14, 16, 18 within 100); property A up to 64 dimensions; a caller's table (the file's rows to 1120); the scramble:
-   the same bits for a seed, independent of the dimension count, the nets kept, unbiased, and an error under plain
-   Monte Carlo's; Genz's integrands against plain Monte Carlo; the radical inverse exact and correctly rounded, and past
-   b^k > 2^53 within (b + 1/2) 2^-53; a second scrambled replicate by free, init and scramble; every refusal. */
+/* mk_sobol.h: the first 8 points of the first two dimensions, worked by hand; the table's count and hash, its
+   polynomials all the primitive ones of degree 1 to 13 (each register's period stepped), in order; the same points'
+   bits on every machine (a hash); every point bit for bit against an independent form (the recurrence on the m_k, the
+   points by their Gray codes) at indices to 2^63 in every dimension; the steps against points by index, from 0 and after
+   a seek; each coordinate's 2^12 intervals one point each in all 1111 dimensions; the first two dimensions a
+   (0, 12, 2)-net; the t-value from its definition (boxes counted) and, with it, the sums and the worst of the t-values
+   of all two-dimensional projections of the first 10, 50, 250 and 1111 dimensions against those test/gen_sobol.c finds
+   by another method; property A in every dimension count to 1111; a caller's table: the same rows and nine more of
+   degree 14, and rows that share only the polynomials; the scramble: the same bits for a seed, independent of the
+   dimension count, another one in each dimension, the nets kept, unbiased, and an error under plain Monte Carlo's;
+   Genz's integrands against plain Monte Carlo; the radical inverse exact and correctly rounded, and past b^k > 2^53
+   within (b + 1/2) 2^-53; a second scrambled replicate by free, init and scramble; every refusal. */
 #include "../include/mk_sobol.h"
 #include <stdbool.h>
 #include <string.h>
 #include "t.h"
 __extension__ typedef unsigned __int128 u128;
 
-/* rows 1112 to 1120 of Joe and Kuo's new-joe-kuo-6.21201, without the first column */
-static const unsigned rows1112[] = {14, 21, 1, 3, 5, 13, 17, 53, 125, 13, 339, 723, 521, 413, 5801, 10451,
-                                    14, 28, 1, 1, 3, 13, 29, 9, 99, 77, 141, 609, 1533, 983, 2039, 51,
-                                    14, 41, 1, 1, 3, 11, 21, 55, 5, 51, 423, 309, 525, 3715, 3025, 15055,
-                                    14, 47, 1, 1, 3, 7, 9, 21, 77, 171, 239, 341, 1653, 1093, 2273, 10723,
-                                    14, 61, 1, 1, 1, 15, 31, 15, 23, 35, 317, 869, 1917, 1415, 4313, 3687,
-                                    14, 84, 1, 1, 1, 5, 21, 25, 99, 167, 439, 453, 473, 431, 6665, 4989,
-                                    14, 87, 1, 1, 7, 9, 31, 47, 81, 83, 345, 43, 1363, 1885, 3155, 3185,
-                                    14, 93, 1, 3, 7, 1, 31, 17, 61, 185, 341, 129, 547, 717, 2071, 9991,
-                                    14, 94, 1, 3, 1, 13, 23, 61, 77, 217, 455, 77, 1263, 1601, 3501, 14953};
+/* the steps the shift register of x^s + (a's bits) + 1 takes back to its start: 2^s - 1 for a primitive polynomial, and
+   then only */
+static unsigned period(unsigned s, unsigned a)
+{
+    const unsigned taps = a << 1 | 1;
+    unsigned x = 1, n = 0;
+    do x = x >> 1 | (unsigned)__builtin_parity(x & taps) << (s - 1), n++;
+    while (x != 1 && n < 1u << s);
+    return n;
+}
 
 /* the independent form: m_k from the recurrence on the m's (Bratley and Fox 1988), v_k = m_k 2^(64 - k), point n the
    XOR over the bits of n's Gray code. ref[k][j], 64 direction numbers a dimension. */
@@ -59,14 +61,20 @@ static double ref_coord(uint64_t n, int j)
 
 static uint64_t t_u64(void) { (void)t_rand(); return t_state; }
 
-/* the table as unsigned, for the independent form and as a caller's table */
+/* the table as unsigned, for the independent form and as a caller's table, and nine rows more: the first primitive
+   polynomials of degree 14 with random initial numbers */
 static unsigned *tab_u(size_t *n)
 {
-    *n = MK_SOBOL_JK_N_ + sizeof rows1112 / sizeof rows1112[0];
+    *n = MK_SOBOL_TAB_N_ + 9 * 16;
     unsigned *t = malloc(*n * sizeof *t);
     if (!t) return NULL;
-    for (size_t i = 0; i < MK_SOBOL_JK_N_; i++) t[i] = mk_sobol_jk_[i];
-    memcpy(t + MK_SOBOL_JK_N_, rows1112, sizeof rows1112);
+    for (size_t i = 0; i < MK_SOBOL_TAB_N_; i++) t[i] = mk_sobol_num_(i);
+    unsigned *p = t + MK_SOBOL_TAB_N_;
+    for (unsigned a = 0; p < t + *n; a++) {
+        if (period(14, a) != (1u << 14) - 1) continue;
+        *p++ = 14, *p++ = a;
+        for (int k = 0; k < 14; k++) *p++ = (unsigned)(t_u64() >> (64 - k - 1)) | 1;
+    }
     return t;
 }
 
@@ -110,19 +118,42 @@ static int tval(const uint32_t *R1, const uint32_t *R2, int m)
     return m - q;
 }
 
-/* for each t, the first dimension (counted from 1) with a pair of t-value t among dimensions up to D, and each t's count */
-static void first_t(const mk_sobol *s, int m, int D, int *first)
+/* the same from the definition, the points' boxes counted (m at most 10) */
+static int counted_t(const mk_sobol *s, int j, int k, int m)
+{
+    for (int q = m; q > 0; q--) {
+        int good = 1;
+        for (int a = 0; a <= q && good; a++) {
+            unsigned short box[1 << 10] = {0};
+            for (uint64_t n = 0; n < 1ULL << m; n++) {
+                uint64_t x = 0, y = 0;
+                for (int b = 0; b < m; b++)
+                    if ((n >> b) & 1) x ^= s->v[(size_t)b * s->dim + j], y ^= s->v[(size_t)b * s->dim + k];
+                box[(a ? x >> (64 - a) << (q - a) : 0) | (q - a ? y >> (64 - q + a) : 0)]++;
+            }
+            for (int i = 0; i < 1 << q; i++) good &= box[i] == 1 << (m - q);
+        }
+        if (good) return m - q;
+    }
+    return m;
+}
+
+/* the sum and the largest of the t-values at 2^m points of all pairs of the first D dimensions */
+static long pair_t(const mk_sobol *s, int m, int D, int *worst)
 {
     uint32_t (*R)[32] = malloc(sizeof *R * (size_t)D);
-    for (int t = 0; t <= m; t++) first[t] = 0;
-    if (!R) return;
+    long sum = 0;
+    *worst = -1;
+    if (!R) return -1;
     for (int j = 0; j < D; j++) rows_of(s, j, m, R[j]);
     for (int k = 1; k < D; k++)
         for (int j = 0; j < k; j++) {
             const int t = tval(R[j], R[k], m);
-            if (!first[t]) first[t] = k + 1;
+            sum += t;
+            if (t > *worst) *worst = t;
         }
     free(R);
+    return sum;
 }
 
 /* Genz's test integrands (Genz 1984) on [0, 1]^d with their exact integrals */
@@ -184,31 +215,54 @@ static genz genz_make(int fam, int d)
     return g;
 }
 
-static void published_rows(void)
+static void number_rows(void)
 {
-    static const double want[10][3] = {{0, 0, 0}, {0.5, 0.5, 0.5}, {0.75, 0.25, 0.25}, {0.25, 0.75, 0.75}, {0.375, 0.375, 0.625},
-                                       {0.875, 0.875, 0.125}, {0.625, 0.125, 0.875}, {0.125, 0.625, 0.375},
-                                       {0.1875, 0.3125, 0.9375}, {0.6875, 0.8125, 0.4375}};
+    /* dimension 1: v 1/2, 1/4, 1/8; dimension 2 (degree 1, m_1 = 1): m_k = 2 m_(k - 1) ^ m_(k - 1) = 1, 3, 5, so
+       v 1/2, 3/4, 5/8; the Gray code's bits 0 1 0 2 0 1 0, one a step */
+    static const double want[8][2] = {{0, 0}, {.5, .5}, {.75, .25}, {.25, .75}, {.375, .375}, {.875, .875}, {.625, .125}, {.125, .625}};
     mk_sobol s = {0};
-    int ok = mk_sobol_init(&s, 3, NULL, 0) == 0, same = 0;
-    for (int i = 0; ok && i < 10; i++) {
-        double p[3] = {0};
+    int ok = mk_sobol_init(&s, 2, NULL, 0) == 0, same = 0;
+    for (int i = 0; ok && i < 8; i++) {
+        double p[2] = {0};
         ok &= mk_sobol_next(&s, p) == 0;
-        same += p[0] == want[i][0] && p[1] == want[i][1] && p[2] == want[i][2];
+        same += p[0] == want[i][0] && p[1] == want[i][1];
     }
-    CHECK(ok && same == 10, "Joe and Kuo's published first 10 points in 3 dimensions, exactly (%d of 10)", same);
+    CHECK(ok && same == 8, "the first 8 points of dimensions 1 and 2 as worked by hand, exactly (%d of 8)", same);
     mk_sobol_free(&s);
-    /* the table against Joe and Kuo's file: h = mix64(h ^ v) over its rows 2 to 1111 (s, a, m_1..m_s in order), the
-       count and the hash computed from the file itself */
+    /* h = mix64(h ^ v) over the rows s, a, m_1..m_s in order */
     uint64_t h = 0;
     size_t rows = 0, at = 0;
-    while (at < MK_SOBOL_JK_N_) {
-        const unsigned deg = mk_sobol_jk_[at];
-        for (unsigned i = 0; i < 2 + deg && at < MK_SOBOL_JK_N_; i++) h = mk_mix64(h ^ mk_sobol_jk_[at++]);
-        rows++;
+    int odd = 1, prim = 1, order = 1, count[14] = {0};
+    unsigned ls = 0, la = 0;
+    while (at < MK_SOBOL_TAB_N_) {
+        const unsigned deg = mk_sobol_num_(at), a = at + 1 < MK_SOBOL_TAB_N_ ? mk_sobol_num_(at + 1) : 0;
+        for (unsigned i = 0; i < 2 + deg && at + i < MK_SOBOL_TAB_N_; i++) {
+            const unsigned m = mk_sobol_num_(at + i);
+            h = mk_mix64(h ^ m);
+            if (i >= 2) odd &= (m & 1) && !(m >> (i - 1));
+        }
+        if (deg >= 1 && deg <= 13) count[deg]++, prim &= period(deg, a) == (1u << deg) - 1;
+        else prim = 0;
+        order &= rows == 0 || deg > ls || (deg == ls && a > la);
+        ls = deg, la = a, at += 2 + deg, rows++;
     }
-    CHECK(MK_SOBOL_JK_N_ == 15443 && rows == 1110 && h == 0xb715c3c367754f48ULL, "the table is Joe and Kuo's rows 2 to 1111: %zu numbers in %zu rows (15443 in 1110), hash %016llx (b715c3c367754f48)",
-          (size_t)MK_SOBOL_JK_N_, rows, (unsigned long long)h);
+    CHECK(MK_SOBOL_TAB_N_ == 15443 && rows == 1110 && h == 0x27d54eb377391737ULL, "the table: %zu numbers in %zu rows (15443 in 1110), hash %016llx",
+          (size_t)MK_SOBOL_TAB_N_, rows, (unsigned long long)h);
+    static const int phi[14] = {0, 1, 1, 2, 2, 6, 6, 18, 16, 48, 60, 176, 144, 630}; /* phi(2^s - 1) / s */
+    int all = 1;
+    for (int d = 1; d <= 13; d++) all &= count[d] == phi[d];
+    CHECK(odd && prim && order && all, "its polynomials: every primitive one of degree 1 to 13, each once, in rising order (1110, each register stepped round its period); every m_k odd and below 2^k");
+    /* the points' bits: 64 indices to 2^53, every dimension */
+    uint64_t hp = 0;
+    double *p = malloc(sizeof(double) * MK_SOBOL_DIMS);
+    ok = p && mk_sobol_init(&s, MK_SOBOL_DIMS, NULL, 0) == 0;
+    for (int i = 0; ok && i < 64; i++) {
+        ok &= mk_sobol_point(&s, i < 32 ? (uint64_t)i : mk_mix64((uint64_t)i) >> 11, p) == 0;
+        for (int j = 0; j < MK_SOBOL_DIMS; j++) hp = mk_mix64(hp ^ (uint64_t)(p[j] * 0x1p53));
+    }
+    CHECK(ok && hp == 0x757d4c5f81b7454cULL, "64 points to index 2^53 in all 1111 dimensions: the same bits on every machine, hash %016llx", (unsigned long long)hp);
+    free(p);
+    if (ok) mk_sobol_free(&s);
 }
 
 static void independent_rows(void)
@@ -241,7 +295,7 @@ static void independent_rows(void)
             ok &= mk_sobol_next(&s, p) == 0 && mk_sobol_point(&s, n, q) == 0;
             for (int j = 0; j < D; j++, sn++) sb += p[j] != q[j];
         }
-        const uint64_t starts[4] = {1ULL << 40, (1ULL << 53) - 7, 0x8000000000000001ULL, UINT64_MAX - 300};
+        const uint64_t starts[4] = {1ULL << 40, (1ULL << 53) - 7, 0x9e3779b97f4a7c15ULL, UINT64_MAX - 300};
         for (int k = 0; k < 4; k++) {
             ok &= mk_sobol_seek(&s, starts[k]) == 0;
             for (uint64_t n = starts[k]; n < starts[k] + 200 && n != UINT64_MAX; n++) {
@@ -295,40 +349,60 @@ static void net_rows(void)
     }
     CHECK(ok && box && badbox == 0, "dimensions 1 and 2: a (0, 12, 2)-net, each of 13 x 4096 boxes 2^-a by 2^-(12 - a) one point (%d not)", badbox);
     free(box), free(hit), free(p);
-    /* Joe and Kuo's table: the dimension at which each t-value first occurs (beyond 1111: none here) */
-    static const int pub[5][19] = {{2, 3, 4, 5, 9, 16, 32, 76, 167, 402, 0},
-                                   {2, 3, 4, 6, 10, 16, 34, 40, 109, 233, 559, 1069, 0},
-                                   {2, 3, 4, 6, 8, 12, 22, 48, 85, 164, 383, 720, 1235, 1861, 0},
-                                   {2, 3, 4, 6, 8, 14, 15, 35, 80, 159, 255, 500, 837, 1553, 2375, 2721, 0},
-                                   {2, 3, 4, 7, 8, 11, 15, 35, 70, 108, 213, 414, 720, 1177, 1819, 2616, 3092, 3677, 0}};
-    for (int im = 0; ok && im < 5; im++) {
-        const int mm = 10 + 2 * im, DD = mm <= 12 ? D : 100;
-        int first[33], diff = 0;
-        first_t(&s, mm, DD, first);
-        for (int t = 0; t <= mm; t++) {
-            const int w = pub[im][t] && pub[im][t] <= DD ? pub[im][t] : 0;
-            diff += first[t] != w;
-        }
-        CHECK(diff == 0, "Joe and Kuo's table, m %d: each t-value first at their dimension within %d dimensions (%d differ; t 0..%d first at %d %d %d %d %d %d %d %d %d %d ...)", mm, DD, diff, mm,
-              first[0], first[1], first[2], first[3], first[4], first[5], first[6], first[7], first[8], first[9]);
+    /* t-values: tval against the definition on 24 pairs, then all pairs' against test/gen_sobol.c --stats */
+    int tdef = 0;
+    for (int i = 0; ok && i < 24; i++) {
+        const int j = (int)(t_u64() % 60), k = 60 + (int)(t_u64() % 1000), mm = 4 + i % 5;
+        uint32_t A[32], B[32];
+        rows_of(&s, j, mm, A), rows_of(&s, k, mm, B);
+        tdef += tval(A, B, mm) != counted_t(&s, j, k, mm);
     }
-    /* property A: the first 2^d points one in each of the 2^d half-cubes, for d to 64: the leading digits' matrix */
-    int propA = 1;
-    for (int d = 1; ok && d <= 64; d++) {
-        uint64_t B[64] = {0};
-        int rank = 0;
-        for (int j = 0; j < d; j++) {
-            uint64_t x = 0;
-            for (int k = 0; k < d; k++) x |= (s.v[(size_t)k * s.dim + j] >> 63) << k;
-            for (int b = 63; b >= 0 && x; b--) {
-                if (!((x >> b) & 1)) continue;
-                if (!B[b]) { B[b] = x, rank++, x = 0; break; }
-                x ^= B[b];
+    CHECK(ok && tdef == 0, "the t-value of a pair by elimination is the one of its points' counted boxes (24 pairs, 2^4 to 2^8 points, %d differ)", tdef);
+    static const struct { int D, m; long sum; int worst; } stat[] = {
+        {10, 8, 69, 4},
+        {10, 12, 93, 4},
+        {10, 16, 91, 4},
+        {50, 8, 2714, 7},
+        {50, 12, 3177, 7},
+        {50, 16, 3429, 7},
+        {250, 8, 75741, 7},
+        {250, 16, 104694, 10},
+        {1111, 12, 1978736, 11},
+    };
+    for (size_t i = 0; ok && i < sizeof stat / sizeof stat[0]; i++) {
+        int worst;
+        const long sum = pair_t(&s, stat[i].m, stat[i].D, &worst), np = (long)stat[i].D * (stat[i].D - 1) / 2;
+        CHECK(sum == stat[i].sum && worst == stat[i].worst, "t-values of the %ld pairs of the first %d dimensions at 2^%d points: mean %.4f, worst %d (want %.4f and %d, test/gen_sobol.c's)", np, stat[i].D, stat[i].m,
+              (double)sum / (double)np, worst, (double)stat[i].sum / (double)np, stat[i].worst);
+    }
+    /* property A: the first 2^d points one in each of the 2^d half-cubes, for every d: the leading digits' matrix of d
+       dimensions and d direction numbers nonsingular, so elimination meets no zero pivot and needs no exchange. Columns past 64 from the leading digits' own recurrence. */
+    enum { W = MK_SOBOL_DIMS / 64 + 1 };
+    uint64_t (*B)[W] = calloc(MK_SOBOL_DIMS, sizeof *B);
+    int propA = ok && B != NULL;
+    size_t at = 0;
+    for (int j = 0; propA && j < D; j++) {
+        const unsigned deg = j ? mk_sobol_num_(at) : 0, a = j ? mk_sobol_num_(at + 1) : 0;
+        for (int k = 0; k < D; k++) {
+            unsigned bit = k < 64 ? (unsigned)(s.v[(size_t)k * s.dim + j] >> 63) : 0;
+            if (k >= 64 && j) {
+                bit = (unsigned)(B[j][(k - (int)deg) / 64] >> ((k - (int)deg) % 64)) & 1;
+                for (int i = 1; i < (int)deg; i++)
+                    if ((a >> ((int)deg - 1 - i)) & 1) bit ^= (unsigned)(B[j][(k - i) / 64] >> ((k - i) % 64)) & 1;
             }
+            B[j][k / 64] |= (uint64_t)bit << (k % 64);
         }
-        propA &= rank == d;
+        if (j) at += 2 + deg;
     }
-    CHECK(ok && propA, "property A in every dimension count to 64 (each matrix of leading digits nonsingular)");
+    int dA = 0;
+    for (int d = 0; propA && d < D; d++) {
+        for (int c = 0; c < d; c++)
+            if ((B[d][c / 64] >> (c % 64)) & 1)
+                for (int w = 0; w < W; w++) B[d][w] ^= B[c][w];
+        propA = (int)((B[d][d / 64] >> (d % 64)) & 1), dA += propA;
+    }
+    free(B);
+    CHECK(ok && propA, "property A in every dimension count to 1111: each matrix of leading digits nonsingular (to %d)", dA);
     if (ok) mk_sobol_free(&s);
 }
 
@@ -349,7 +423,7 @@ static void table_rows(void)
             if (q[MK_SOBOL_DIMS + j] >= 0 && q[MK_SOBOL_DIMS + j] < 1) hit[(size_t)j * N + (int)(q[MK_SOBOL_DIMS + j] * N)]++;
     }
     for (size_t i = 0; hit && i < (size_t)9 * N; i++) bad1 += hit[i] != 1;
-    int first[33] = {0}, worst = 0;
+    int worst = 0;
     if (ok) {
         uint32_t R0[32], R[32];
         for (int j = MK_SOBOL_DIMS; j < D; j++)
@@ -358,10 +432,24 @@ static void table_rows(void)
                 const int t = tval(R0, R, 12);
                 if (t > worst) worst = t;
             }
-        (void)first;
     }
-    CHECK(ok && diff == 0 && bad1 == 0 && worst <= 11, "a caller's table (the file's rows to 1120): the first 1111 the same bits as the table's, dimensions 1112-1120 one point in each of 2^14 intervals (%d not), t at m 12 against earlier ones at most %d (Joe and Kuo: 12 first past 21201)", bad1, worst);
+    CHECK(ok && diff == 0 && bad1 == 0 && worst < 12, "a caller's table (the kit's rows and nine more of degree 14): the first 1111 the same bits as the kit's, dimensions 1112-1120 one point in each of 2^14 intervals (%d not), t at m 12 against earlier ones at most %d", bad1, worst);
     free(p), free(q), free(hit);
+    if (ok) mk_sobol_free(&a), mk_sobol_free(&b);
+    /* a caller's rows take the place of the table's from dimension 2 on: 100 dimensions with the same polynomials and
+       other numbers, against the independent form's recurrence on them */
+    size_t at = 0;
+    long other = 0, wrongn = 0;
+    ok = tab != NULL;
+    for (int j = 1; ok && j < 100; j++) {
+        for (unsigned k = 1; k < tab[at]; k++) tab[at + 2 + k] ^= (unsigned)(t_u64() >> (64 - k)) << 1;
+        at += 2 + tab[at];
+    }
+    free(ref), ref = NULL;
+    ok = ok && ref_build(100, tab) == 0 && mk_sobol_init(&a, 100, NULL, 0) == 0 && mk_sobol_init(&b, 100, tab, at) == 0;
+    for (int j = 0; ok && j < 100; j++)
+        for (int k = 0; k < 64; k++) wrongn += b.v[(size_t)k * 100 + j] != ref[k][j], other += b.v[(size_t)k * 100 + j] != a.v[(size_t)k * 100 + j];
+    CHECK(ok && wrongn == 0 && other > 5000, "a caller's table of 100 dimensions with numbers of its own: its direction numbers, not the kit's (%ld of 6400 wrong, %ld differ from the kit's)", wrongn, other);
     if (ok) mk_sobol_free(&a), mk_sobol_free(&b);
     /* refusals: each leaves the generator empty */
     unsigned bad[][5] = {{0, 0, 1, 1, 1}, {32, 0, 1, 1, 1}, {2, 2, 1, 1, 1}, {2, 1, 1, 2, 1}, {2, 1, 1, 5, 1}, {2, 1, 3, 1, 1}};
@@ -428,6 +516,12 @@ static void scramble_rows(void)
     CHECK(ok && same && sub && other > D * N - 10, "scrambled: one seed the same bits, also with 3 dimensions in place of 64; another seed other points (%d of %d differ)", other, D * N);
     CHECK(ok && bad1 == 0 && zero0 == 0 && low > D * N / 2, "scrambled: each coordinate of 64 still one point in each of 4096 intervals (%d not), point 0 off the origin, digits past 2^-32 filled (%d of %d)", bad1, low, D * N);
     free(hit);
+    /* one scramble a dimension: no two of the 64 share a shift, and dimension 1's and 2's matrices differ where the
+       plain ones agree (v_1 = 1/2 in both) */
+    int shared = 0;
+    for (int j = 0; ok && j < D; j++)
+        for (int k = 0; k < j; k++) shared += a.e[j] == a.e[k] || a.v[j] == a.v[k];
+    CHECK(ok && shared == 0, "scrambled: every dimension by a draw of its own (%d of 2016 pairs share a shift or a first direction number)", shared);
     /* the scramble keeps each projection's t-value, and the (0, m, 2)-net of the first two dimensions */
     mk_sobol z = {0};
     int tdiff = 0, badbox = 0;
@@ -613,7 +707,7 @@ static void scrambled_point_rows(void)
 }
 int main(void)
 {
-    published_rows();
+    number_rows();
     independent_rows();
     net_rows();
     table_rows();

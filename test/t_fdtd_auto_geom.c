@@ -1,6 +1,7 @@
 #include "../include/mk_fdtd_auto_geom.h"
 #include "../include/mk_fdtd.h"
 #include "t.h"
+#include "fdtd_solid_shapes.h"
 
 static const double tetra_v[]={0,0,0, 1,0,0, 0,1,0, 0,0,1};
 static const int tetra_t[]={0,2,1, 0,1,3, 0,3,2, 1,2,3};
@@ -195,6 +196,143 @@ static void meshes(void)
     mk_fdtd_auto_geom_free(&g);
 }
 
+/* Solids with corners on a small integer lattice, half of them sheared and turned by an integer matrix, so that faces,
+   edges and corners are shared all the time. The exact answer: two convex pieces are disjoint when the corners fall on
+   either side of a plane normal to a face of one or to an edge of each, and a box with a cavity is six such pieces. */
+static unsigned long long state_;
+static int rnd(int n)
+{
+    state_^=state_<<13; state_^=state_>>7; state_^=state_<<17;
+    return (int)((state_>>11)%(unsigned)n);
+}
+typedef struct { int n; long long p[8][3]; } piece;
+
+static int apart(const piece *a,const piece *b)
+{
+    for (int kind=0;kind<3;kind++) {
+        const piece *x=kind==1?b:a,*y=kind==0?a:b;
+        for (int i=0;i<x->n;i++) for (int j=i+1;j<x->n;j++) for (int k=kind<2?i:0;k<(kind<2?i+1:y->n);k++) for (int l=k+1;l<y->n;l++) {
+            long long u[3],w[3],t[3],lo[2]={0,0},hi[2]={0,0};
+            for (int d=0;d<3;d++) { u[d]=x->p[j][d]-x->p[i][d]; w[d]=y->p[l][d]-y->p[k][d]; }
+            for (int d=0;d<3;d++) t[d]=u[(d+1)%3]*w[(d+2)%3]-u[(d+2)%3]*w[(d+1)%3];
+            if (!t[0] && !t[1] && !t[2]) continue;
+            for (int s=0;s<2;s++) for (int v=0;v<(s?b:a)->n;v++) {
+                const long long *q=(s?b:a)->p[v],e=t[0]*q[0]+t[1]*q[1]+t[2]*q[2];
+                if (!v || e<lo[s]) lo[s]=e;
+                if (!v || e>hi[s]) hi[s]=e;
+            }
+            if (hi[0]<=lo[1] || hi[1]<=lo[0]) return 1;
+        }
+    }
+    return 0;
+}
+
+static int pieces(const solid *s,piece q[6])
+{
+    if (s->nv<16) {
+        q[0].n=s->nv;
+        for (int k=0;k<3*s->nv;k++) q[0].p[k/3][k%3]=(long long)s->v[k];
+        return 1;
+    }
+    for (int f=0;f<6;f++) { /* a face of the box and the cavity's facing it */
+        q[f].n=0;
+        for (int k=0;k<16;k++) if ((k>>(f>>1)&1)==(f&1)) { for (int d=0;d<3;d++) q[f].p[q[f].n][d]=(long long)s->v[3*k+d]; q[f].n++; }
+    }
+    return 6;
+}
+
+static int lattice_solid(solid *s)
+{
+    int kind=rnd(6),range=3+rnd(4);
+    memset(s,0,sizeof *s);
+    if (kind<3) {
+        double vol;
+        do {
+            for (int k=0;k<12;k++) s->v[k]=rnd(range);
+            const double *v=s->v,a[3]={v[3]-v[0],v[4]-v[1],v[5]-v[2]},b[3]={v[6]-v[0],v[7]-v[1],v[8]-v[2]},c[3]={v[9]-v[0],v[10]-v[1],v[11]-v[2]};
+            vol=a[0]*(b[1]*c[2]-b[2]*c[1])-a[1]*(b[0]*c[2]-b[2]*c[0])+a[2]*(b[0]*c[1]-b[1]*c[0]);
+        } while (vol==0);
+        memcpy(s->t,tetra_t,sizeof tetra_t); s->nv=4; s->nt=4;
+    } else {
+        double lo[3],hi[3]; int hollow=kind==4;
+        for (int k=0;k<3;k++) { lo[k]=rnd(3); hi[k]=lo[k]+(hollow?3:1)+rnd(range-1); }
+        solid_box(s,lo,hi,1);
+        if (hollow) { for (int k=0;k<3;k++) { lo[k]++; hi[k]--; } solid_box(s,lo,hi,-1); }
+        if (kind==5) { int shear=rnd(3)-1; for (int k=0;k<s->nv;k++) if (s->v[3*k+2]==hi[2]) s->v[3*k]+=shear; }
+    }
+    if (rnd(2)) for (int t=0;t<s->nt;t++) { int w=s->t[3*t]; s->t[3*t]=s->t[3*t+1]; s->t[3*t+1]=w; }
+    return kind;
+}
+
+static void contacts(void)
+{
+    static solid a,b;
+    int wrong_[2]={0,0},count[2]={0,0},hollow=0,other=0;
+    for (int i=0;i<20000;i++) {
+        state_=0x9E3779B97F4A7C15ull*(unsigned long long)(i+1)|1;
+        for (int k=0;k<9;k++) (void)rnd(2);
+        int ka=lattice_solid(&a),kb=lattice_solid(&b);
+        mk_fdtd_auto_shape s[2]={SOLID_SHAPE(&a,1,0),SOLID_SHAPE(&b,2,0)};
+        if (rnd(2)) {
+            int m[9],det;
+            do {
+                for (int k=0;k<9;k++) m[k]=rnd(7)-3;
+                det=m[0]*(m[4]*m[8]-m[5]*m[7])-m[1]*(m[3]*m[8]-m[5]*m[6])+m[2]*(m[3]*m[7]-m[4]*m[6]);
+            } while (!det);
+            for (int side=0;side<2;side++) for (int k=0;k<(side?&b:&a)->nv;k++) {
+                double *p=(side?&b:&a)->v+3*k,q[3]; memcpy(q,p,sizeof q);
+                for (int r=0;r<3;r++) p[r]=m[3*r]*q[0]+m[3*r+1]*q[1]+m[3*r+2]*q[2];
+            }
+        } else if (ka==3) { /* the box itself, not its mesh */
+            s[0]=box(a.v[0],a.v[1],a.v[2],a.v[21],a.v[22],a.v[23],1,0);
+        }
+        piece pa[6],pb[6]; int na=pieces(&a,pa),nb=pieces(&b,pb),exact=0;
+        for (int x=0;x<na;x++) for (int y=0;y<nb;y++) exact|=!apart(pa+x,pb+y);
+        mk_fdtd_auto_geom g={0};
+        const char *err=mk_fdtd_auto_geom_init(&g,s,2);
+        int got=err!=NULL;
+        other+=err && !strstr(err,"overlapping");
+        count[exact]++; wrong_[exact]+=got!=exact; hollow+=ka==4 || kb==4;
+        mk_fdtd_auto_geom_free(&g);
+    }
+    CHECK(!wrong_[0] && !other && count[0]>5000,"%d pairs of solids that touch or are apart: %d called overlapping, %d refused otherwise",count[0],wrong_[0],other);
+    CHECK(!wrong_[1] && count[1]>5000 && hollow>5000,"%d pairs that overlap: %d missed; a cavity in %d of all pairs",count[1],wrong_[1],hollow);
+}
+
+/* two rings whose contours touch at a corner, extruded, and a post in each kind of place */
+static void touching_rings(void)
+{
+    static const mk_poly2_i xy[]={{0,0},{4,0},{4,4},{0,4}, {4,4},{8,4},{8,8},{4,8}}; static const size_t end[]={4,8};
+    static solid post;
+    int got[3];
+    for (int k=0;k<3;k++) {
+        memset(&post,0,sizeof post);
+        const double x=k==0?4:k==1?3:1;
+        solid_box(&post,(double[]){x,k==0?3:k==1?4:1,0.25},(double[]){x+1,k==0?4:k==1?5:2,0.75},1); /* in either notch, inside */
+        mk_fdtd_auto_shape s[2]={{.kind=MK_FDTD_AUTO_EXTRUSION,.material=1,.hi={0,0,1},.unit=1,.polygon={xy,8,end,2}},SOLID_SHAPE(&post,2,0)};
+        mk_fdtd_auto_geom g={0};
+        const char *err=mk_fdtd_auto_geom_init(&g,s,2);
+        got[k]=err?strstr(err,"overlapping")?1:-1:0;
+        mk_fdtd_auto_geom_free(&g);
+    }
+    CHECK(got[0]==0 && got[1]==0 && got[2]==1,"posts in the two notches of an extruded pair of squares that touch at a corner, and inside one: %d %d %d expected 0 0 1",got[0],got[1],got[2]);
+}
+
+/* a crossing mesh is told by shape, triangles and place */
+static void crossing(void)
+{
+    static solid m;
+    memset(&m,0,sizeof m);
+    solid_box(&m,(double[]){0,0,0},(double[]){4,4,4},1); solid_box(&m,(double[]){3,1,1},(double[]){6,2,2},1);
+    mk_fdtd_auto_shape s[2]={box(10,10,10,11,11,11,1,0),SOLID_SHAPE(&m,2,0)};
+    mk_fdtd_auto_geom g={0};
+    const char *err=mk_fdtd_auto_geom_init(&g,s,2); int shape=-1,t[2]={-1,-1}; double at[3]={0,0,0};
+    int read=err?sscanf(err,"shape %d: self-crossing mesh, triangles %d and %d at (%lf, %lf, %lf)",&shape,t,t+1,at,at+1,at+2):0;
+    CHECK(read==6 && shape==1 && t[0]>=0 && t[0]<12 && t[1]>=12 && t[1]<24 && mk_tri_cross(m.v,m.t+3*t[0],m.t+3*t[1]) && fabs(at[0]-4)<1e-12 && at[1]>=1 && at[1]<=2 && at[2]>=1 && at[2]<=2,
+          "two boxes that cross in one mesh: %s",err?err:"accepted");
+    mk_fdtd_auto_geom_free(&g);
+}
+
 static void edge_average(void)
 {
     const double z[]={1,3},d[]={1,1},er[]={2,10};
@@ -217,6 +355,6 @@ static void edge_average(void)
 
 int main(void)
 {
-    polygons(); sheets(); volumes(); meshes(); edge_average();
+    polygons(); sheets(); volumes(); meshes(); contacts(); touching_rings(); crossing(); edge_average();
     return wrong;
 }
